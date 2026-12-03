@@ -81,8 +81,8 @@ final class SpatialCaption {
    for(int i=0;i<count;i++){
     seed=1664525*seed+1013904223;float x=(float)((seed&0xffffffffL)/4294967296.0*w);
     seed=1664525*seed+1013904223;float y=(float)((seed&0xffffffffL)/4294967296.0*h);
-    seed=1664525*seed+1013904223;float r=(float)Math.max(.15,h*(.003+(seed&0xffffffffL)/4294967296.0*.009));
-    canvas.drawCircle(x,y,r,erase);
+    seed=1664525*seed+1013904223;float radius=(float)Math.max(.15,h*(.003+(seed&0xffffffffL)/4294967296.0*.009));
+    canvas.drawCircle(x,y,radius,erase);
    }
    canvas.restore();
   }
