@@ -33,7 +33,13 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   int clockEpoch=0;
   double lastPoll=-1;
   double get now=>monotonic.elapsedMicroseconds/1000000;
-  @override void initState(){super.initState();frameTicker=createTicker(onVideoFrame);}
+  @override void initState(){super.initState();frameTicker=createTicker(onVideoFrame);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted) unawaited(checkNativeBridge());});}
+  Future<void> checkNativeBridge() async {
+    try {
+      final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
+      if(version!='0.3.3'&&mounted)message('نسخه بخش اندروید قدیمی است؛ setup.ps1 و Build مجدد لازم است.');
+    } catch(e) {if(mounted)message('اتصال بخش اندروید برقرار نیست؛ setup.ps1 و Build مجدد لازم است.');}
+  }
   void resetClock(double position){
     clockEpoch++;positionRequest=false;lastPoll=-1;
     playbackClock.reset(position,now);frameTime.value=position;lastSoundTime=position-.001;

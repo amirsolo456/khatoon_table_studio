@@ -20,6 +20,19 @@ if (-not (Test-Path $android)) {
 $native = Join-Path $root 'android\app\src\main\java\ir\khatoon\khatoon_table_studio'
 New-Item -ItemType Directory -Force $native | Out-Null
 Copy-Item (Join-Path $root 'native\*.java') -Destination $native -Force
+# Verify that every native file was copied, including updated bridge methods.
+foreach ($source in (Get-ChildItem (Join-Path $root 'native') -Filter '*.java' -File)) {
+    $target = Join-Path $native $source.Name
+    if (!(Test-Path -LiteralPath $target) -or
+        (Get-FileHash -LiteralPath $source.FullName).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
+        throw "Native source synchronization failed: $($source.Name)"
+    }
+}
+$activityFile = Join-Path $native 'MainActivity.java'
+$activitySource = [IO.File]::ReadAllText($activityFile)
+if ($activitySource -notmatch 'case "bridgeInfo"' -or $activitySource -notmatch 'case "previewSound"') {
+    throw 'Native bridge source is outdated.'
+}
 
 $kts = Join-Path $root 'android\app\build.gradle.kts'
 $groovy = Join-Path $root 'android\app\build.gradle'
@@ -51,13 +64,31 @@ dependencies {
     [IO.File]::WriteAllText($groovy,$g,$utf8)
 } else { throw 'App Gradle file missing' }
 
+# A local Android Studio project may have a different namespace. A relative
+# .MainActivity can then launch the empty Flutter template, not our bridge.
 $manifest = Join-Path $root 'android\app\src\main\AndroidManifest.xml'
-$m = [IO.File]::ReadAllText($manifest)
-if ($m -notmatch 'android\.permission\.INTERNET') {
-    $m = $m -replace '<application','<uses-permission android:name="android.permission.INTERNET" />
-    <application'
-    [IO.File]::WriteAllText($manifest,$m,$utf8)
+$doc = New-Object System.Xml.XmlDocument
+$doc.PreserveWhitespace = $true
+$doc.Load($manifest)
+$androidNs = 'http://schemas.android.com/apk/res/android'
+$ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+$ns.AddNamespace('android', $androidNs)
+$launchers = @($doc.SelectNodes('/manifest/application/activity[intent-filter[action[@android:name="android.intent.action.MAIN"] and category[@android:name="android.intent.category.LAUNCHER"]]]', $ns))
+if ($launchers.Count -ne 1) {
+    throw "Expected one launcher activity, found $($launchers.Count). Inspect $manifest"
 }
+$launcher = $launchers[0]
+$before = $launcher.GetAttribute('name', $androidNs)
+$bridgeActivity = 'ir.khatoon.khatoon_table_studio.MainActivity'
+[void]$launcher.SetAttribute('name', $androidNs, $bridgeActivity)
+if (!$doc.SelectSingleNode('/manifest/uses-permission[@android:name="android.permission.INTERNET"]', $ns)) {
+    $permission = $doc.CreateElement('uses-permission')
+    [void]$permission.SetAttribute('name', $androidNs, 'android.permission.INTERNET')
+    [void]$doc.DocumentElement.InsertBefore($permission, $doc.SelectSingleNode('/manifest/application'))
+}
+$doc.Save($manifest)
+Write-Host "Launcher: $before -> $bridgeActivity"
+Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.3.3)'
 Push-Location $root
 try {
     flutter pub get
