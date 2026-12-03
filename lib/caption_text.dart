@@ -44,3 +44,30 @@ void installCaptions(SpatialTrack track,List<SpatialCue> cues,double duration){
  if(first){track.style='clean';track.opacity=1;track.placement=SurfacePlacement.manual();}
  track.ensureRegions(duration);
 }
+
+
+/// Manual transcript edits never change region boundaries.
+bool mergeCaptionRows(SpatialTrack track,int first){
+ if(first<0||first+1>=track.cues.length)return false;
+ final a=track.cues[first],b=track.cues[first+1];
+ if(a.text.trim().isEmpty||b.text.trim().isEmpty)return false;
+ track.cues.replaceRange(first,first+2,[SpatialCue(a.text.trim()+' '+b.text.trim(),a.start,b.end,placement:a.placement)]);
+ return true;
+}
+/// Cursor is a UTF-16 offset, as used by Flutter. Time within a cue is
+/// estimated from text lengths unless the user supplies a precise time.
+bool splitCaptionRow(SpatialTrack track,int index,int cursor,{double? at}){
+ if(index<0||index>=track.cues.length||track.cues.length>=300)return false;
+ final c=track.cues[index],text=c.text;
+ if(cursor<=0||cursor>=text.length||c.end-c.start<.10)return false;
+ // Snap to a word boundary rather than break a Persian word.
+ final boundaries=RegExp(r'\s+').allMatches(text).where((m)=>m.start>0&&m.end<text.length).toList();
+ if(boundaries.isEmpty)return false;
+ final m=boundaries.reduce((a,b)=>(a.start-cursor).abs()<=(b.start-cursor).abs()?a:b);
+ final left=text.substring(0,m.start).trim(),right=text.substring(m.end).trim();
+ if(left.isEmpty||right.isEmpty)return false;
+ final time=at??(c.start+(c.end-c.start)*left.length/(left.length+right.length));
+ if(!time.isFinite||time-c.start<.05||c.end-time<.05)return false;
+ track.cues.replaceRange(index,index+1,[SpatialCue(left,c.start,time,placement:c.placement),SpatialCue(right,time,c.end,placement:c.placement)]);
+ return true;
+}

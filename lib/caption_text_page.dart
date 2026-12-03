@@ -18,6 +18,7 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
  final vocabulary=TextEditingController();
  SpeechQuality quality=SpeechQuality.small;
  bool medium=false,checking=true,busy=false,approximate=false;
+ double pauseSeconds=1.0;
  String status='';
  Timer? timer;int elapsed=0;AiStop? stop;
  @override void initState(){super.initState();unawaited(check());}
@@ -41,7 +42,7 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
   try{
    final speech=await OfflineAi.transcribe(widget.video,widget.duration,(s){if(mounted&&!token.stopped)setState(()=>status=s);},stop:token,quality:quality,wordTiming:false,vocabulary:vocabulary.text,onApproximate:()=>estimated=true);
    token.check();
-   final cues=captionsFromSpeech(speech,widget.duration);
+   final cues=captionsFromSpeech(speech,widget.duration,pauseSeconds:pauseSeconds,maxCharacters:90,maxSeconds:7);
    if(cues.isEmpty)throw StateError('متن معتبر برای زیرنویس پیدا نشد؛ مدل سبک یا ورود SRT را امتحان کنید.');
    if(!mounted)return;
    setState((){installCaptions(track,cues,widget.duration);approximate=estimated;status='تعداد زیرنویس: '+cues.length.toString();});
@@ -103,6 +104,9 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
    if(!medium&&!checking)const Text('مدل دقیق اختیاری: install-speech-model.ps1',style:TextStyle(fontSize:11)),
    TextField(controller:vocabulary,enabled:!busy,maxLength:250,maxLines:2,decoration:const InputDecoration(labelText:'واژه‌های کمکی اختیاری',hintText:'همو، هترو، افشاری، هنکه')),
    Align(alignment:AlignmentDirectional.centerStart,child:TextButton(onPressed:busy?null:()=>vocabulary.text=OfflineAi.livestockPrompt,child:const Text('واژه‌های آماده دامداری'))),
+   Text('مکث بین سطرها: '+pauseSeconds.toStringAsFixed(1)+' ثانیه'),
+   Slider(min:.3,max:2,divisions:17,value:pauseSeconds,onChanged:busy?null:(v)=>setState(()=>pauseSeconds=v)),
+   const Text('پایان جمله و طول زیاد نیز می‌توانند سطر را جدا کنند.',style:TextStyle(fontSize:11)),
    FilledButton.icon(onPressed:busy||checking?null:generate,icon:const Icon(Icons.subtitles),label:const Text('ساخت زیرنویس و نمایش روی فیلم')),
    OutlinedButton.icon(onPressed:busy?null:importSrt,icon:const Icon(Icons.file_open),label:const Text('ورود SRT بدون API Key')),
    if(busy)...[const LinearProgressIndicator(),Row(children:[Expanded(child:Text('$elapsed ثانیه')),TextButton(onPressed:stop?.stopped==true?null:(){stop?.cancel();setState(()=>status='درخواست توقف؛ تا پایان پردازش بومی ممکن است زمان ببرد.');},child:const Text('توقف'))])],

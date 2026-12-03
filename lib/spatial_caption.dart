@@ -161,14 +161,14 @@ class SpatialTrack{
   SpatialTrack copy(double duration)=>SpatialTrack.fromJson(toJson(),duration);
 }
 /// Group time-aligned speech into readable short captions, not Q&A.
-List<SpatialCue> captionsFromSpeech(List<SpeechSpan> spans,double duration){
+List<SpatialCue> captionsFromSpeech(List<SpeechSpan> spans,double duration,{double pauseSeconds=.32,int maxCharacters=42,double maxSeconds=3}){
   final out=<SpatialCue>[];
   int first=0;
   for(var i=0;i<spans.length;i++){
     final s=spans[i],last=i==spans.length-1;
     final text=joinSpeech(spans,first,i);
     final gap=last?0.0:spans[i+1].start-s.end;
-    if(last||gap>.32||RegExp(r'[؟?!.…]\s*$').hasMatch(s.text)||text.length>=42||s.end-spans[first].start>=3.0){
+    if(last||gap>=pauseSeconds||RegExp(r'[؟?!.…]\s*$').hasMatch(s.text)||text.length>=maxCharacters||s.end-spans[first].start>=maxSeconds){
       final start=_clamp(spans[first].start,0,duration);
       final next=last?duration:_clamp(spans[i+1].start,start,duration);
       final end=math.min(next,math.max(s.end,start+.7));

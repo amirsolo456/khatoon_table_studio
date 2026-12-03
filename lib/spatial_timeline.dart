@@ -12,8 +12,10 @@ class SpatialTimeline extends StatefulWidget {
  final int selected;
  final bool disabled;
  final ValueChanged<int> onSelect,onEdit;
+ final ValueChanged<int>? onDepth;
+ final ValueChanged<SpatialCue>? onText;
  final ValueChanged<double> onSeek;
- const SpatialTimeline({super.key,required this.track,required this.duration,required this.clock,required this.selected,required this.disabled,required this.onSelect,required this.onEdit,required this.onSeek});
+ const SpatialTimeline({super.key,required this.track,required this.duration,required this.clock,required this.selected,required this.disabled,required this.onSelect,required this.onEdit,required this.onSeek,this.onDepth,this.onText});
  @override State<SpatialTimeline> createState()=>_SpatialTimelineState();
 }
 class _SpatialTimelineState extends State<SpatialTimeline>{
@@ -54,17 +56,17 @@ class _SpatialTimelineState extends State<SpatialTimeline>{
        Positioned(left:0,right:0,top:0,height:ruler,child:GestureDetector(behavior:HitTestBehavior.opaque,onTapDown:widget.disabled?null:(e)=>seek(e.localPosition.dx))),
        for(var i=0;i<widget.track.regions.length;i++)Positioned(
         left:widget.track.regions[i].start*scale,top:ruler+3,width:math.max(1.0,(widget.track.regions[i].end-widget.track.regions[i].start)*scale),height:lane-6,
-        child:GestureDetector(onTap:widget.disabled?null:()=>widget.onSelect(i),onDoubleTap:widget.disabled?null:()=>widget.onEdit(i),child:Container(
+        child:GestureDetector(onTap:widget.disabled?null:()=>widget.onSelect(i),onDoubleTap:widget.disabled?null:()=>widget.onEdit(i),onLongPress:widget.disabled||widget.onDepth==null?null:()=>widget.onDepth!(i),child:Container(
          clipBehavior:Clip.hardEdge,alignment:Alignment.centerLeft,padding:const EdgeInsets.symmetric(horizontal:4),
          decoration:BoxDecoration(color:const Color(0xff087e83),border:Border.all(color:widget.selected==i?Colors.white:const Color(0xff171c27),width:widget.selected==i?2:1),borderRadius:BorderRadius.circular(4)),
          child:Text((i+1).toString()+' • '+(surfaceLabels[widget.track.regions[i].placement?.type]??'معمولی'),maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11)),
         ))),
-       for(final cue in widget.track.cues)Positioned(left:cue.start*scale,top:ruler+lane+4,width:math.max(1.0,(cue.end-cue.start)*scale),height:lane-8,child:GestureDetector(onTap:()=>seek(cue.start*scale),child:Container(clipBehavior:Clip.hardEdge,padding:const EdgeInsets.symmetric(horizontal:3),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:const Color(0xff3569a5),border:Border.all(color:const Color(0xff171c27)),borderRadius:BorderRadius.circular(3)),child:Text(cue.text,maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11))))),
+       for(final cue in widget.track.cues)Positioned(left:cue.start*scale,top:ruler+lane+4,width:math.max(1.0,(cue.end-cue.start)*scale),height:lane-8,child:GestureDetector(onTap:widget.disabled?null:()=>seek(cue.start*scale),onDoubleTap:widget.disabled||widget.onText==null?null:()=>widget.onText!(cue),child:Container(clipBehavior:Clip.hardEdge,padding:const EdgeInsets.symmetric(horizontal:3),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:const Color(0xff3569a5),border:Border.all(color:const Color(0xff171c27)),borderRadius:BorderRadius.circular(3)),child:Text(cue.text,maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11))))),
        ValueListenableBuilder<double>(valueListenable:widget.clock,builder:(_,t,__)=>Positioned(left:(t*scale).clamp(0.0,math.max(0.0,width-2)).toDouble(),top:0,bottom:0,width:2,child:const IgnorePointer(child:ColoredBox(color:Color(0xffff6d79))))),
       ])))),
      ]));
     })),
-    const Padding(padding:EdgeInsets.all(5),child:Text('خط زمان را جابه‌جا کنید • تقسیم در زمان فعلی • دوبار لمس بخش برای محیط',textDirection:TextDirection.rtl,style:TextStyle(color:Colors.white60,fontSize:10))),
+    const Padding(padding:EdgeInsets.all(5),child:Text('دوبار لمس: ویرایش متن • نگه‌داشتن بخش: عمق • تقسیم در زمان فعلی',textDirection:TextDirection.rtl,style:TextStyle(color:Colors.white60,fontSize:10))),
    ])));
  }
 }
