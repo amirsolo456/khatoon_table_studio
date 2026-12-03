@@ -34,6 +34,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
   int editorTab=0,shapeRevision=0;
+  TrackId? selectedTrack;
   bool timelineSeekRunning=false;
   double? queuedTimelineSeek;
   final Map<int,Offset> previewTouches={};
@@ -53,7 +54,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.0'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.1'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -263,7 +264,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       candidate=VideoPlayerController.file(File(file.path),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true)); await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
       if(!mounted)return; final old=player;old?.removeListener(syncPlayback);if(clockRunning){frameTicker.stop();clockRunning=false;}resetClock(0);
-      setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);guide=true;editorTab=0;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
+      setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);selectedTrack=null;guide=true;editorTab=0;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
     } catch(e){message(error(e));} finally{await candidate?.dispose();if(mounted)setState(()=>busy=false);}
   }
   Future<String?> askKey() async {
@@ -275,7 +276,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     try{final result=await bridge.invokeMethod<String>('suggest',{'path':path,'key':key,'duration':duration});if(result==null)throw StateError('پاسخ خالی');
       final proposal=TableDraft.fromJson(jsonDecode(result) as Map<String,dynamic>,duration);if(!mounted)return;
       final accept=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(proposal.needed?'پیشنهاد هوش مصنوعی':'جدول ضروری تشخیص داده نشد'),content:SizedBox(width:360,child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text(proposal.reason),if(proposal.needed)...[const SizedBox(height:12),Text(proposal.title),Text(List.generate(proposal.headers.length,(c)=>'${proposal.headers[c]} (${proposal.headerTimes[c].toStringAsFixed(2)}s)').join(' | ')),for(final row in proposal.rows)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(row.map((c)=>'${c.text} (${c.at.toStringAsFixed(2)}s)').join(' | '))),AspectRatio(aspectRatio:player!.value.aspectRatio,child:Stack(fit:StackFit.expand,children:[const ColoredBox(color:Color(0xff34434a)),CustomPaint(painter:OverlayPainter(proposal,proposal.end,true))]))]]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رد؛ ادامه دستی')),if(proposal.needed)FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('قبول و ویرایش'))]));
-      if(mounted)setState((){if(accept==true){draft=proposal;guide=true;}status=accept==true?'پیشنهاد پذیرفته شد؛ متن و زمان‌ها را بررسی کنید':'جدول دستی قبلی حفظ شد';});
+      if(mounted)setState((){if(accept==true){draft=proposal;selectedTrack=null;guide=true;editorTab=0;}status=accept==true?'پیشنهاد پذیرفته شد؛ متن و زمان‌ها را بررسی کنید':'جدول دستی قبلی حفظ شد';});
     }catch(e){if(mounted){setState(()=>status='تحلیل ناموفق؛ حالت دستی در دسترس است');message(error(e));}}finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> export() async {
@@ -283,6 +284,120 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     await player!.pause();if(!mounted)return;setState((){busy=true;exporting=true;progress=0;guide=false;status='در حال خروجی گرفتن…';});
     ticker=Timer.periodic(const Duration(milliseconds:500),(_)async{try{final p=await bridge.invokeMethod<int>('progress');if(mounted&&exporting&&p!=null&&p>=0)setState(()=>progress=p/100);}catch(_){} });
     try{final saved=await bridge.invokeMethod<String>('export',{'path':path,'duration':duration,'table':jsonEncode(draft!.toJson())});if(mounted){setState(()=>status='فیلم در گالری ذخیره شد');message(saved??'خروجی ذخیره شد');}}catch(e){if(mounted){setState(()=>status='خروجی تکمیل نشد');message(error(e));}}finally{ticker?.cancel();if(mounted)setState((){busy=false;exporting=false;});}
+  }
+  void selectTrack(TrackId id){
+    final m=draft;if(m==null||busy||!m.tracks.contains(id))return;
+    if(selectedTrack!=id)setState(()=>selectedTrack=id);
+  }
+  Future<void> openTrack(TrackId id) async{
+    selectTrack(id);
+    if(id.isTable){await designGallery();}else{await editTrackText(id);}
+  }
+  Future<void> designGallery() async{
+    final m=draft;if(m==null||busy)return;
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    final choice=await showModalBottomSheet<String>(context:context,isScrollControlled:true,showDragHandle:true,builder:(ctx)=>SafeArea(
+      child:FractionallySizedBox(heightFactor:.82,child:Column(children:[
+        Text('گالری طرح‌های جدول',style:Theme.of(ctx).textTheme.titleLarge),
+        const Padding(padding:EdgeInsets.all(8),child:Text('انتخاب طرح، متن و زمان‌بندی را حفظ می‌کند. رنگ اختصاصی نوشته‌ها نیز حفظ می‌شود.')),
+        Expanded(child:GridView.builder(padding:const EdgeInsets.all(12),gridDelegate:const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount:2,crossAxisSpacing:10,mainAxisSpacing:10,childAspectRatio:1.13),itemCount:tableDesigns.length,itemBuilder:(context,index){
+            final design=tableDesigns[index];
+            final sample=TableDraft(10,rowCount:2,columnCount:2)..applyDesign(design.id)..x=.06..y=.08..w=.88..h=.84;
+            sample.title='جدول نمونه';sample.headers[0]='ویژگی';sample.headers[1]='مقدار';
+            sample.rows[0][0].text='نمونه';sample.rows[0][1].text='۱۰۰٪';
+            sample.rows[1][0].text='کیفیت';sample.rows[1][1].text='عالی';
+            sample.tableEntryAnimation='none';sample.tableExitAnimation='none';
+            sample.headerAnimation='none';sample.animation='none';
+            final selected=m.designId==design.id;
+            return Card(clipBehavior:Clip.antiAlias,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12),side:BorderSide(color:selected?Theme.of(ctx).colorScheme.primary:Colors.transparent,width:2)),
+              child:InkWell(onTap:()=>Navigator.pop(ctx,design.id),child:Column(children:[
+                Expanded(child:Container(width:double.infinity,decoration:const BoxDecoration(gradient:LinearGradient(colors:[Color(0xff637b88),Color(0xff344957)])),
+                  child:CustomPaint(painter:OverlayPainter(sample,1,false)))),
+                Padding(padding:const EdgeInsets.all(6),child:Row(children:[Expanded(child:Text(design.name,maxLines:1,overflow:TextOverflow.ellipsis)),if(selected)const Icon(Icons.check_circle,size:17)])),
+              ])));
+          })),
+      ])),
+    ));
+    if(choice!=null&&mounted&&draft==m)setState(()=>m.applyDesign(choice));
+  }
+  Future<void> editTrackStyle(TrackId id,{required bool colorOnly}) async{
+    final m=draft;if(m==null||busy||id.isTable)return;
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    final clip=m.textClip(id);
+    int color=m.trackColor(id);double font=m.trackFont(id);bool bold=m.trackBold(id);
+    final shadow=TextShadowStyle.fromJson(m.trackShadow(id).toJson());
+    final yes=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
+      title:Text(colorOnly?'رنگ این متن':'استایل این متن'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Container(width:double.infinity,padding:const EdgeInsets.all(12),color:const Color(0xff344957),child:Text(m.trackText(id).isEmpty?'نمونه متن':m.trackText(id),textAlign:TextAlign.center,
+          style:TextStyle(color:Color(color),fontSize:12+font*.28,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,12+font*.28)))),
+        if(colorOnly)Wrap(spacing:6,children:[for(final v in textColors)ChoiceChip(label:CircleAvatar(radius:12,backgroundColor:Color(v)),selected:v==color,onSelected:(_)=>local(()=>color=v))]),
+        if(!colorOnly)...[
+          Text('اندازه فونت: ${font.round()}٪'),Slider(min:15,max:95,value:font,onChanged:(v)=>local(()=>font=v)),
+          SwitchListTile(value:bold,onChanged:(v)=>local(()=>bold=v),title:const Text('ضخیم (Bold)')),
+          SwitchListTile(value:shadow.enabled,onChanged:(v)=>local(()=>shadow.enabled=v),title:const Text('سایه متن')),
+          if(shadow.enabled)...[
+            Wrap(spacing:4,children:[for(final v in shadowColors)ChoiceChip(label:CircleAvatar(radius:8,backgroundColor:Color(v)),selected:v==shadow.color,onSelected:(_)=>local(()=>shadow.color=v))]),
+            const Text('شدت سایه'),Slider(min:0,max:1,value:shadow.opacity,onChanged:(v)=>local(()=>shadow.opacity=v)),
+            const Text('محوشدگی'),Slider(min:0,max:40,value:shadow.blur,onChanged:(v)=>local(()=>shadow.blur=v)),
+            const Text('فاصله افقی'),Slider(min:-30,max:30,value:shadow.dx,onChanged:(v)=>local(()=>shadow.dx=v)),
+            const Text('فاصله عمودی'),Slider(min:-30,max:30,value:shadow.dy,onChanged:(v)=>local(()=>shadow.dy=v)),
+          ],
+        ],
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),
+        TextButton(onPressed:()=>Navigator.pop(ctx,'reset'),child:const Text('پیش‌فرض گروه')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,'apply'),child:const Text('اعمال'))],
+    )));
+    if(yes!=null&&mounted&&draft==m)setState((){
+      if(colorOnly){clip.color=yes=='reset'?null:color;}else{clip.fontSize=yes=='reset'?null:font;clip.bold=yes=='reset'?null:bold;clip.shadow=yes=='reset'?null:shadow;}
+    });
+  }
+  Future<void> tableAppearance() async{
+    final m=draft;if(m==null||busy)return;
+    double w=m.w,h=m.h,opacity=m.opacity,radius=m.cornerRadius;
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
+      title:const Text('ابعاد و ظاهر جدول'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Text('عرض: ${(w*100).round()}٪'),Slider(min:.15,max:1,value:w,onChanged:(v)=>local(()=>w=v)),
+        Text('ارتفاع: ${(h*100).round()}٪'),Slider(min:.08,max:1,value:h,onChanged:(v)=>local(()=>h=v)),
+        Text('شفافیت: ${(opacity*100).round()}٪'),Slider(min:.1,max:1,value:opacity,onChanged:(v)=>local(()=>opacity=v)),
+        Text('گردی گوشه: ${radius.toStringAsFixed(2)}'),Slider(min:0,max:.45,value:radius,onChanged:(v)=>local(()=>radius=v)),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('اعمال'))],
+    )));
+    if(yes==true&&mounted&&draft==m)setState((){m.w=w;m.h=h;m.opacity=opacity;m.cornerRadius=radius;m.normalize(duration);});
+  }
+  Widget selectedToolbar(TableDraft m){
+    final id=selectedTrack;
+    if(id==null||!m.tracks.contains(id))return const SizedBox(height:34,child:Center(child:Text('برای نمایش ابزارها، یک نوار را انتخاب کنید.',style:TextStyle(fontSize:11))));
+    final label=id.isTable?'کل جدول':id.isHeader?'سرستون ${id.col+1}':'سطر ${id.row}، ستون ${id.col+1}';
+    Widget tool(IconData icon,String name,VoidCallback action)=>SizedBox(width:70,child:InkWell(
+      onTap:busy?null:action,borderRadius:BorderRadius.circular(8),child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+        Icon(icon,size:22),const SizedBox(height:3),Text(name,maxLines:1,style:const TextStyle(fontSize:11)),
+      ])));
+    return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Row(children:[
+        Expanded(child:Text('$label • ${m.trackStart(id).toStringAsFixed(2)}–${m.trackEnd(id).toStringAsFixed(2)}s',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,fontWeight:FontWeight.bold))),
+        InkWell(onTap:()=>setState(()=>selectedTrack=null),child:const Padding(padding:EdgeInsets.all(5),child:Icon(Icons.close,size:18))),
+      ])),
+      SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,children:[
+        if(id.isTable)...[
+          tool(Icons.aspect_ratio,'ابعاد',()=>unawaited(tableAppearance())),
+          tool(Icons.grid_view,'استایل جدول',()=>unawaited(designGallery())),
+          tool(Icons.title,'عنوان کلی',()=>unawaited(editTrackText(id))),
+        ]else...[
+          tool(Icons.edit,'ویرایش متن',()=>unawaited(editTrackText(id))),
+          tool(Icons.palette_outlined,'رنگ متن',()=>unawaited(editTrackStyle(id,colorOnly:true))),
+          tool(Icons.format_paint,'استایل متن',()=>unawaited(editTrackStyle(id,colorOnly:false))),
+        ],
+        tool(Icons.login,'ورود',()=>unawaited(editTrackEdge(id,true))),
+        tool(Icons.logout,'خروج',()=>unawaited(editTrackEdge(id,false))),
+      ])),
+    ]));
   }
   Future<void> editTrackText(TrackId id) async {
     final m=draft;if(m==null||busy)return;
@@ -407,7 +522,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('کاهش اندازه جدول؟'),content:const Text('نوارها و متن‌های حذف‌شده از جدول پاک می‌شوند.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('حذف'))]));
       if(yes!=true){if(mounted)setState(()=>shapeRevision++);return;}
     }
-    if(mounted&&draft==m)setState(()=>m.resize(rows,cols));
+    if(mounted&&draft==m)setState((){m.resize(rows,cols);if(!m.tracks.contains(selectedTrack))selectedTrack=null;});
   }
   double? parseTime(String s){const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}return double.tryParse(s.replaceAll('٫','.').trim());}
   Future<void> editTableBoundary(TableDraft m,{required bool entry}) async {
@@ -468,7 +583,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       const SizedBox(width:8),
       Expanded(child:OutlinedButton(onPressed:busy?null:()async{
         final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));
-        if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;editorTab=0;});
+        if(yes==true&&mounted)setState((){draft=TableDraft(duration);selectedTrack=null;guide=true;editorTab=0;});
       },child:const Text('جدول دستی جدید'))),
     ]),
     TextFormField(key:ObjectKey(m),initialValue:m.title,enabled:!busy,onChanged:(v)=>setState(()=>m.title=v),decoration:const InputDecoration(labelText:'عنوان کلی جدول')),
@@ -479,7 +594,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return Scaffold(
-      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.0'),actions:[
+      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.1'),actions:[
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
       ]),
@@ -490,7 +605,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       ])):LayoutBuilder(builder:(ctx,b)=>Column(children:[
         if(busy)LinearProgressIndicator(value:exporting?progress:null),
         if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
-        preview(p,m,maxHeight:(b.maxHeight*.38).clamp(65.0,340.0).toDouble()),
+        preview(p,m,maxHeight:(b.maxHeight*.29).clamp(65.0,340.0).toDouble()),
         playControls(p),
         Row(mainAxisAlignment:MainAxisAlignment.center,children:[
           const Text('راهنمای موقعیت',style:TextStyle(fontSize:12)),
@@ -505,9 +620,10 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         Expanded(child:editorTab==1?editorSettings(m):Padding(padding:const EdgeInsets.fromLTRB(8,3,8,6),child:Column(children:[
           Row(children:[count('سطر',m.rows.length,10,(n)=>unawaited(changeShape(n,m.headers.length))),const SizedBox(width:8),count('ستون',m.headers.length,5,(n)=>unawaited(changeShape(m.rows.length,n)))]),
           Expanded(child:TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
-            onText:editTrackText,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
+            selected:selectedTrack,onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
             onTrimStart:(){if(p.value.isPlaying)unawaited(p.pause().catchError((Object e){debugPrint('Pause: $e');}));})),
         ]))),
+        if(editorTab==0)selectedToolbar(m),
       ]))),
     );
   }
@@ -521,10 +637,11 @@ class OverlayPainter extends CustomPainter {
     final motion=m.motionAt(t,guide:guide);
     if(!motion.visible)return;
     final x=m.x*s.width,y=m.y*s.height,w=m.w*s.width,h=m.h*s.height;
-    final titleH=m.title.isEmpty?0.0:h/(m.rows.length+2),ch=(h-titleH)/(m.rows.length+1),cw=w/m.headers.length;
+    final design=m.design;
+    final titleH=m.title.isEmpty||!design.showTitle?0.0:h/(m.rows.length+2),ch=(h-titleH)/(m.rows.length+1),cw=w/m.headers.length;
     final frame=Rect.fromLTWH(x,y,w,h);
     final rr=RRect.fromRectAndRadius(frame,Radius.circular((w<h?w:h)*m.cornerRadius));
-    final paint=Paint()..color=Color.fromARGB((255*m.opacity).round(),14,35,41);
+    final paint=Paint()..color=Color(design.background).withAlpha((255*m.opacity).round());
     const gold=Color(0xffffd66a);
     final alpha=tableAlpha(m.tableEntryAnimation,motion.entry)*tableAlpha(m.tableExitAnimation,motion.exit);
     if(alpha<=0)return;
@@ -533,19 +650,24 @@ class OverlayPainter extends CustomPainter {
     applyTableMotion(canvas,s,frame,m.tableExitAnimation,motion.exit);
     final layer=alpha<1;
     if(layer)canvas.saveLayer(frame.inflate(2),Paint()..color=Color.fromARGB((255*alpha).round(),0,0,0));
-    canvas.save();canvas.clipRRect(rr);canvas.drawRRect(rr,paint);
+    canvas.save();canvas.clipRRect(rr);
+    if(design.grid=='body')canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x,y+titleH+ch,w,h-titleH-ch),Radius.circular((w<h?w:h)*m.cornerRadius)),paint);
+    else if(design.grid!='none')canvas.drawRRect(rr,paint);
     if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),Color(m.headerColor),m.headerFontSize,m.headerBold,m.headerShadow);
     for(var r=0;r<=m.rows.length;r++){
       for(var c=0;c<m.headers.length;c++){
         final rect=Rect.fromLTWH(x+w-(c+1)*cw,y+titleH+r*ch,cw,ch);
-        if(r==0)canvas.drawRect(rect,Paint()..color=Color.fromARGB((180*m.opacity).round(),36,83,89));
-        canvas.drawRect(rect,Paint()..color=const Color(0xff659a9e)..style=PaintingStyle.stroke..strokeWidth=(s.width*.0014).clamp(.5,100).toDouble());
+        if(r==0&&design.grid!='none'&&design.grid!='body')canvas.drawRect(rect,Paint()..color=Color(design.headerBackground).withAlpha((180*m.opacity).round()));
+        final grid=Paint()..color=Color(design.line)..style=PaintingStyle.stroke..strokeWidth=(s.width*.0014).clamp(.5,100).toDouble();
+        if(design.grid=='full'||(design.grid=='body'&&r>0))canvas.drawRect(rect,grid);
+        if(design.grid=='inner'&&c>0)canvas.drawLine(rect.topRight,rect.bottomRight,grid);
+        if((design.grid=='inner'||design.grid=='horizontal')&&r>0&&c==0)canvas.drawLine(Offset(x,rect.top),Offset(x+w,rect.top),grid);
         reveal(canvas,TrackId(r,c),rect);
       }
     }
     canvas.restore();
-    final outline=Paint()..color=(guide?gold:const Color(0xff659a9e))..strokeWidth=(guide?2.0:(s.width*.0014).clamp(.5,100).toDouble())..style=PaintingStyle.stroke;
-    canvas.drawRRect(rr,outline);
+    final outline=Paint()..color=(guide?gold:Color(design.line))..strokeWidth=(guide?2.0:(s.width*.0014).clamp(.5,100).toDouble())..style=PaintingStyle.stroke;
+    if(guide||design.grid=='full'||design.grid=='outline')canvas.drawRRect(rr,outline);
     if(layer)canvas.restore();
     canvas.restore();
   }
@@ -577,7 +699,7 @@ class OverlayPainter extends CustomPainter {
     canvas.save();canvas.clipRect(r);
     applyTextMotion(canvas,r,window.entryAnimation,motion.entry);
     applyTextMotion(canvas,r,window.exitAnimation,motion.exit);
-    label(canvas,text,r,color.withAlpha(alpha),font,bold,id.isHeader?m.headerShadow:m.cellShadow,alpha:alpha);canvas.restore();
+    label(canvas,text,r,color.withAlpha(alpha),font,bold,m.trackShadow(id),alpha:alpha);canvas.restore();
   }
   void applyTextMotion(Canvas canvas,Rect r,String animation,double progress){
     if(progress>=1||animation=='none')return;

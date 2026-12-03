@@ -60,11 +60,13 @@ class TextShadowStyle {
 class TextClip {
   double? end, entryDuration, fontSize;
   String? entryAnimation;
+  TextShadowStyle? shadow;
   String exitAnimation='none';
   double exitDuration=.4;
   int? color;
   bool? bold;
   void normalize(double duration){
+    shadow?.normalize();
     if(end!=null)end=bounded(end!,0,duration);
     if(entryAnimation!=null&&!tableAnimations.contains(entryAnimation)&&entryAnimation!='up')entryAnimation=null;
     if(!tableAnimations.contains(exitAnimation)&&exitAnimation!='up')exitAnimation='none';
@@ -83,8 +85,9 @@ class TextClip {
     fontSize=value['fontSize'] is num?number(value['fontSize'],40):null;
     color=value['color'] is num?number(value['color'],0xffffffff).toInt():null;
     bold=value['bold'] is bool?value['bold'] as bool:null;
+    shadow=value['shadow'] is Map?TextShadowStyle.fromJson(value['shadow']):null;
   }
-  Map<String,dynamic> toJson()=>{'end':end,'entryAnimation':entryAnimation,'entryDuration':entryDuration,'exitAnimation':exitAnimation,'exitDuration':exitDuration,'fontSize':fontSize,'color':color,'bold':bold};
+  Map<String,dynamic> toJson()=>{'end':end,'entryAnimation':entryAnimation,'entryDuration':entryDuration,'exitAnimation':exitAnimation,'exitDuration':exitDuration,'fontSize':fontSize,'color':color,'bold':bold,'shadow':shadow?.toJson()};
 }
 class TrackId {
   final int row,col;
@@ -111,7 +114,32 @@ class ClipWindow {
     return TableMotion(true,entryDuration<=0?1:easedUnit((time-start)/entryDuration),exitDuration<=0?1:easedUnit((end-time)/exitDuration));
   }
 }
+class TableDesign {
+ final String id,name,grid;
+ final int background,headerBackground,line,headerText,cellText;
+ final double opacity,radius;
+ final bool showTitle;
+ const TableDesign(this.id,this.name,this.background,this.headerBackground,this.line,this.headerText,this.cellText,this.opacity,this.radius,this.grid,this.showTitle);
+}
+const tableDesigns=[
+ TableDesign('classic','کلاسیک خاتون',0xff0e2329,0xff245359,0xff659a9e,0xffffd66a,0xffffffff,0.82,0.035,'full',true),
+ TableDesign('borderless','بدون کادر بیرونی',0xff162329,0xff22343d,0xff8da4a9,0xffffffff,0xffffffff,0.65,0.04,'inner',false),
+ TableDesign('floating','سرستون شناور',0xff162329,0xff22343d,0xff8da4a9,0xffffd66a,0xffffffff,0.72,0.05,'body',false),
+ TableDesign('minimal','خطی مینیمال',0xff162329,0xff22343d,0xff8da4a9,0xffffffff,0xffffffff,0.38,0.03,'horizontal',false),
+ TableDesign('light','روشن و ساده',0xfff5f6f7,0xffdce7eb,0xff9aaab0,0xff000000,0xff000000,0.95,0.05,'full',false),
+ TableDesign('gold','مشکی و طلایی',0xff171717,0xff3d3223,0xffd5aa57,0xffffd66a,0xffffffff,0.92,0.08,'full',true),
+ TableDesign('glass','شیشه‌ای',0xff142332,0xff314c60,0xffc7e9f4,0xffffffff,0xffffffff,0.36,0.13,'outline',false),
+ TableDesign('text','فقط متن',0xff000000,0xff000000,0xff000000,0xffffd66a,0xffffffff,0.1,0,'none',false),
+];
+TableDesign designById(String id)=>tableDesigns.firstWhere((d)=>d.id==id,orElse:()=>tableDesigns.first);
 class TableDraft {
+ String designId='classic';
+ TableDesign get design=>designById(designId);
+ void applyDesign(String id){
+  final p=designById(id);
+  designId=p.id;opacity=p.opacity;cornerRadius=p.radius;headerColor=p.headerText;cellColor=p.cellText;
+ }
+ TextShadowStyle trackShadow(TrackId id)=>textClip(id).shadow??(id.isHeader?headerShadow:cellShadow);
   TextShadowStyle headerShadow=TextShadowStyle(), cellShadow=TextShadowStyle();
   String tableEntryAnimation='fade', tableExitAnimation='fade';
   double tableEntryDuration=.4, tableExitDuration=.4;
@@ -252,6 +280,7 @@ class TableDraft {
     if(!tableAnimations.contains(tableExitAnimation))tableExitAnimation='fade';
     w = bounded(w, .15, 1); h = bounded(h, .08, 1);
     x = bounded(x, 0, 1-w); y = bounded(y, 0, 1-h);
+    designId=design.id;
     opacity = bounded(opacity, .1, 1);
     animationDuration = bounded(animationDuration, .1, 2.5);
     cornerRadius = bounded(cornerRadius, 0, .45);
@@ -276,6 +305,7 @@ class TableDraft {
     final hs = j['headers'] is List ? j['headers'] as List : [];
     final rs = j['rows'] is List ? j['rows'] as List : [];
     final m = TableDraft(duration, rowCount: math.max(1, rs.length), columnCount: math.max(1, hs.length));
+    m.designId=designById(j['designId']?.toString()??'classic').id;
     m.title = j['title']?.toString() ?? ''; m.reason = j['reason']?.toString() ?? ''; m.needed = j['needed'] != false;
     m.start = number(j['start'], 0); m.end = number(j['end'], duration);
     m.x = number(j['x'], .05); m.y = number(j['y'], .12); m.w = number(j['w'], .9); m.h = number(j['h'], .35); m.opacity = number(j['opacity'], .82);
@@ -313,5 +343,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }

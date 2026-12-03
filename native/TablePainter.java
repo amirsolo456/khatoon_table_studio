@@ -9,22 +9,30 @@ final class TablePainter {
   double entry=guide?1:m.entryProgress(time),exit=guide?1:m.exitProgress(time);
   double alpha=tableAlpha(m.tableEntryAnimation,entry)*tableAlpha(m.tableExitAnimation,exit);if(alpha<=0)return;
   float x=m.x*width,y=m.y*height,w=m.w*width,h=m.h*height;
-  int cols=m.headers.size(), n=m.rows.size();float titleH=m.title.isEmpty()?0:h/(n+2), cellH=(h-titleH)/(n+1), cellW=w/cols;
+  TableModel.Design design=m.design();
+  int cols=m.headers.size(), n=m.rows.size();float titleH=m.title.isEmpty()||!design.showTitle?0:h/(n+2), cellH=(h-titleH)/(n+1), cellW=w/cols;
   float radius=(float)(Math.min(w,h)*m.cornerRadius);RectF frame=new RectF(x,y,x+w,y+h);Path clip=new Path();clip.addRoundRect(frame,radius,radius,Path.Direction.CW);
   c.save();c.clipRect(0,0,width,height);
   applyTableMotion(c,width,height,frame,m.tableEntryAnimation,entry);
   applyTableMotion(c,width,height,frame,m.tableExitAnimation,exit);
   boolean layer=alpha<1;if(layer)c.saveLayerAlpha(frame.left-2,frame.top-2,frame.right+2,frame.bottom+2,(int)Math.round(alpha*255));
   c.save();c.clipPath(clip);
-  Paint p=new Paint(3);p.setColor(Color.argb((int)(255*m.opacity),14,35,41));c.drawRoundRect(frame,radius,radius,p);
+  RectF body=new RectF(x,y+titleH+cellH,x+w,y+h);
+  Paint p=new Paint(3);p.setColor((design.background&0xffffff)|((int)Math.round(255*m.opacity)<<24));
+  if(design.grid.equals("body"))c.drawRoundRect(body,radius,radius,p);
+  else if(!design.grid.equals("none"))c.drawRoundRect(frame,radius,radius,p);
   if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold,m.headerShadow);
   for(int r=0;r<=n;r++)for(int col=0;col<cols;col++){
    float l=x+w-(col+1)*cellW,t=y+titleH+r*cellH;
-   p.setColor(r==0?Color.argb((int)(180*m.opacity),36,83,89):Color.TRANSPARENT);p.setStyle(Paint.Style.FILL);c.drawRect(l,t,l+cellW,t+cellH,p);
-   p.setColor(GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,width*.0014f));c.drawRect(l,t,l+cellW,t+cellH,p);p.setStyle(Paint.Style.FILL);
+   if(r==0&&!design.grid.equals("none")&&!design.grid.equals("body")){p.setColor((design.header&0xffffff)|((int)Math.round(180*m.opacity)<<24));p.setStyle(Paint.Style.FILL);c.drawRect(l,t,l+cellW,t+cellH,p);}
+   p.setColor(design.line);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,width*.0014f));
+   if(design.grid.equals("full")||(design.grid.equals("body")&&r>0))c.drawRect(l,t,l+cellW,t+cellH,p);
+   if(design.grid.equals("inner")&&col>0)c.drawLine(l+cellW,t,l+cellW,t+cellH,p);
+   if((design.grid.equals("inner")||design.grid.equals("horizontal"))&&r>0&&col==0)c.drawLine(x,t,x+w,t,p);
+   p.setStyle(Paint.Style.FILL);
    if(r==0){reveal(c,m,m.headers.get(col),m.headerTimes.get(col),m.headerClips.get(col),time,l,t,cellW,cellH,guide,true);}else{TableModel.Cell cell=m.rows.get(r-1).get(col);reveal(c,m,cell.text,cell.at,cell.clip,time,l,t,cellW,cellH,guide,false);}
   }
-  c.restore();p.setColor(guide?GOLD:GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(guide?Math.max(2,width*.004f):Math.max(1,width*.0014f));c.drawRoundRect(frame,radius,radius,p);
+  c.restore();p.setColor(guide?GOLD:design.line);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(guide?Math.max(2,width*.004f):Math.max(1,width*.0014f));if(guide||design.grid.equals("full")||design.grid.equals("outline"))c.drawRoundRect(frame,radius,radius,p);
   if(layer)c.restore();c.restore();
  }
  static double tableAlpha(String animation,double progress){return animation.equals("fade")||animation.equals("zoom")?progress:1;}
@@ -47,7 +55,7 @@ final class TablePainter {
   int color=clip.color==null?(header?m.headerColor:m.cellColor):clip.color;
   double font=clip.fontSize==null?(header?m.headerFontSize:m.cellFontSize):clip.fontSize;
   boolean bold=clip.bold==null?(header?m.headerBold:m.cellBold):clip.bold;
-  TableModel.ShadowStyle shadow=header?m.headerShadow:m.cellShadow;
+  TableModel.ShadowStyle shadow=clip.shadow!=null?clip.shadow:(header?m.headerShadow:m.cellShadow);
   double entry=guide?1:window.entry(time),exit=guide?1:window.exit(time);
   int alpha=(int)Math.round(255*tableAlpha(window.entryAnimation,entry)*tableAlpha(window.exitAnimation,exit));
   if(alpha<=0)return;

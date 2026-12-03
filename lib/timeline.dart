@@ -7,13 +7,14 @@ class TrackTimeline extends StatefulWidget {
   final TableDraft model;
   final ValueListenable<double> clock;
   final bool disabled;
-  final ValueChanged<TrackId> onText;
+  final TrackId? selected;
+  final ValueChanged<TrackId> onSelect,onText;
   final void Function(TrackId,bool) onEdge;
   final void Function(TrackId,bool,double) onTrim;
   final ValueChanged<double> onSeek;
   final VoidCallback onTrimStart;
   const TrackTimeline({super.key,required this.model,required this.clock,required this.disabled,
-    required this.onText,required this.onEdge,required this.onTrim,required this.onSeek,required this.onTrimStart});
+    required this.selected,required this.onSelect,required this.onText,required this.onEdge,required this.onTrim,required this.onSeek,required this.onTrimStart});
   @override State<TrackTimeline> createState()=>_TrackTimelineState();
 }
 class _TrackTimelineState extends State<TrackTimeline>{
@@ -47,7 +48,7 @@ class _TrackTimelineState extends State<TrackTimeline>{
         IconButton(tooltip:'کوچک‌نمایی زمان',onPressed:zoom<=8?null:()=>setState(()=>zoom=math.max(8.0,zoom/1.5)),icon:const Icon(Icons.remove)),
         IconButton(tooltip:'بزرگ‌نمایی زمان',onPressed:zoom>=320?null:()=>setState(()=>zoom=math.min(320.0,zoom*1.5)),icon:const Icon(Icons.add)),
       ]),
-      const Text('وسط نوار: متن و استایل • لمس لبه: انیمیشن • نگه‌دار و بکش: تغییر زمان',style:TextStyle(fontSize:11)),
+      const Text('یک لمس: ابزارها • دو لمس: طرح یا متن • نگه‌داشتن لبه: تغییر زمان',style:TextStyle(fontSize:11)),
       const SizedBox(height:5),
       Expanded(child:ClipRRect(borderRadius:BorderRadius.circular(9),child:ColoredBox(color:const Color(0xff171c24),
         child:Directionality(textDirection:TextDirection.ltr,child:LayoutBuilder(builder:(context,b){
@@ -63,8 +64,8 @@ class _TrackTimelineState extends State<TrackTimeline>{
                 final offset=vertical.hasClients?vertical.offset:0.0;
                 return Stack(children:[Positioned(top:-offset,left:0,right:0,child:Column(children:[
                   for(final id in tracks)SizedBox(height:laneH,child:Padding(padding:const EdgeInsets.all(3),child:Material(
-                    color:color(id).withAlpha(55),borderRadius:BorderRadius.circular(5),child:InkWell(
-                    onTap:widget.disabled?null:()=>widget.onText(id),child:Center(child:Text(name(id),textDirection:TextDirection.rtl,style:TextStyle(color:color(id).withAlpha(255),fontSize:11,fontWeight:FontWeight.bold))))))),
+                    color:color(id).withAlpha(widget.selected==id?120:55),borderRadius:BorderRadius.circular(5),child:InkWell(
+                    onTap:widget.disabled?null:()=>widget.onSelect(id),onDoubleTap:widget.disabled?null:()=>widget.onText(id),child:Center(child:Text(name(id),textDirection:TextDirection.rtl,style:TextStyle(color:color(id).withAlpha(255),fontSize:11,fontWeight:FontWeight.bold))))))),
                 ]))]);
               }))),
             ])),
@@ -88,9 +89,9 @@ class _TrackTimelineState extends State<TrackTimeline>{
                       itemBuilder:(context,index){
                         final id=tracks[index];
                         return _Lane(key:ValueKey(id),id:id,model:widget.model,width:width,scale:scale,pad:pad,color:color(id),disabled:widget.disabled,
-                          onText:()=>widget.onText(id),onEdge:(entry)=>widget.onEdge(id,entry),
+                          selected:widget.selected==id,onSelect:()=>widget.onSelect(id),onText:()=>widget.onText(id),onEdge:(entry){widget.onSelect(id);widget.onEdge(id,entry);},
                           onTrim:(entry,value)=>widget.onTrim(id,entry,value),
-                          onActive:(v){if(v)widget.onTrimStart();if(mounted)setState(()=>trimming=v);});
+                          onActive:(v){if(v){widget.onSelect(id);widget.onTrimStart();}if(mounted)setState(()=>trimming=v);});
                       })),
                   ]),
                   ValueListenableBuilder<double>(valueListenable:widget.clock,builder:(context,t,_)=>
@@ -106,10 +107,10 @@ class _TrackTimelineState extends State<TrackTimeline>{
   }
 }
 class _Lane extends StatefulWidget{
-  final TrackId id;final TableDraft model;final double width,scale,pad;final Color color;final bool disabled;
-  final VoidCallback onText;final ValueChanged<bool> onEdge,onActive;final void Function(bool,double) onTrim;
+  final TrackId id;final TableDraft model;final double width,scale,pad;final Color color;final bool disabled,selected;
+  final VoidCallback onText,onSelect;final ValueChanged<bool> onEdge,onActive;final void Function(bool,double) onTrim;
   const _Lane({super.key,required this.id,required this.model,required this.width,required this.scale,required this.pad,required this.color,
-    required this.disabled,required this.onText,required this.onEdge,required this.onTrim,required this.onActive});
+    required this.disabled,required this.selected,required this.onSelect,required this.onText,required this.onEdge,required this.onTrim,required this.onActive});
   @override State<_Lane> createState()=>_LaneState();
 }
 class _LaneState extends State<_Lane>{
@@ -146,11 +147,12 @@ class _LaneState extends State<_Lane>{
         ]))),
       Positioned(left:left,top:6,width:hitWidth,height:32,child:Row(children:[
         handle(true),
-        Expanded(child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:widget.disabled?null:widget.onText,
+        Expanded(child:GestureDetector(key:ValueKey('track-body-${id.row}-${id.col}'),behavior:HitTestBehavior.opaque,onTap:widget.disabled?null:widget.onSelect,onDoubleTap:widget.disabled?null:widget.onText,
           child:Center(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,textDirection:TextDirection.rtl,
             style:const TextStyle(color:Colors.white,fontSize:11,fontWeight:FontWeight.w500))))),
         handle(false),
       ])),
+      if(widget.selected)Positioned(left:left,top:6,width:hitWidth,height:32,child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(border:Border.all(color:Colors.white,width:2),borderRadius:BorderRadius.circular(5))))),
     ]);
   }
 }
