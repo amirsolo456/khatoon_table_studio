@@ -47,6 +47,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   TrackId? selectedTrack;
   bool largePreview=false,quickTransparency=false;
   bool timelineSeekRunning=false;
+  int videoEpoch=0;
+  bool leavingProject=false;
   double? queuedTimelineSeek;
   final Map<int,Offset> previewTouches={};
   bool dragTable=false, seeking=false, editingGesture=false;
@@ -65,7 +67,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.8'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.9'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -103,10 +105,11 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     finally{if(epoch==clockEpoch)positionRequest=false;}
   }
   Future<void> seekPreview(double seconds,{required bool finish}) async {
-    final p=player;if(p==null)return;
+    final p=player;if(p==null||busy)return;
+    final epoch=videoEpoch;
     frameTime.value=seconds;
     await p.seekTo(Duration(microseconds:(seconds*1000000).round()));
-    if(finish&&mounted&&p==player){seeking=false;resetClock(seconds);syncPlayback();}
+    if(finish&&mounted&&p==player&&epoch==videoEpoch){seeking=false;resetClock(seconds);syncPlayback();}
   }
   Future<void> playEffect({bool manual=false,bool header=false}) async {
     final m=draft;
@@ -174,7 +177,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     }
     setState((){
       editingGesture=true;guide=true;
-      if(selectedTrack?.isTable!=true){selectedTrack=const TrackId(-1,0);quickTransparency=false;}
+      if(selectedTrack?.isTable!=true){selectedTrack=const TrackId(-1,0);quickTransparency=false;editorTab=0;}
       m.transformGeometry(
         oldFocusX:oldFocus.dx/size.width,oldFocusY:oldFocus.dy/size.height,
         newFocusX:newFocus.dx/size.width,newFocusY:newFocus.dy/size.height,
@@ -305,14 +308,89 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override void dispose(){clockEpoch++;clockRunning=false;frameTicker.dispose();unawaited(soundPreview.dispose());ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
   void message(String s){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
   String error(Object e)=>e is PlatformException ? (e.message??e.code):e.toString();
+  Future<bool> confirmLeave({required bool replacing}) async {
+    if(player==null)return true;
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(replacing?'شروع تدوین فیلم جدید؟':'بازگشت به انتخاب فیلم؟'),
+      content:const Text('جدول و تغییرات فعلی در برنامه ذخیره نمی‌شوند. اگر به آن‌ها نیاز دارید ابتدا خروجی MP4 بگیرید. فیلم اصلی، خروجی‌های ذخیره‌شده و مدل‌های هوش مصنوعی حذف نمی‌شوند.'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('ادامه تدوین')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(replacing?'انتخاب فیلم جدید':'بازگشت')),
+      ],
+    ));
+    return yes==true;
+  }
+  void stopProjectClock(){
+    videoEpoch++;clockEpoch++;positionRequest=false;lastPoll=-1;
+    queuedTimelineSeek=null;timelineSeekRunning=false;seeking=false;
+    if(frameTicker.isActive)frameTicker.stop();
+    clockRunning=false;resetClock(0);
+  }
+  void clearProjectUi(){
+    previewTouches.clear();dragTable=false;editingGesture=false;
+    selectedTrack=null;quickTransparency=false;largePreview=false;guide=true;editorTab=0;
+    progress=0;exporting=false;
+    ticker?.cancel();ticker=null;
+  }
+  Future<void> returnToVideoPicker() async{
+    if(busy||leavingProject||player==null)return;
+    leavingProject=true;
+    try{
+      if(!await confirmLeave(replacing:false)||!mounted)return;
+      setState(()=>busy=true);
+      final old=player;
+      if(old!=null){await old.pause();old.removeListener(syncPlayback);}
+      await soundPreview.stopAll();
+      if(!mounted)return;
+      stopProjectClock();
+      setState((){
+        player=null;path=null;draft=null;clearProjectUi();
+        status='یک فیلم انتخاب کنید';
+      });
+      await old?.dispose();
+    }catch(e){if(mounted)message(error(e));}
+    finally{leavingProject=false;if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> editorBack()async{
+    if(!mounted||busy||leavingProject)return;
+    if(quickTransparency){setState(()=>quickTransparency=false);return;}
+    if(editorTab!=0){setState(()=>editorTab=0);return;}
+    if(largePreview){setState(()=>largePreview=false);return;}
+    await returnToVideoPicker();
+  }
   Future<void> importVideo() async {
-    setState(()=>busy=true); VideoPlayerController? candidate;
-    try { final file=await ImagePicker().pickVideo(source:ImageSource.gallery); if(file==null)return;
-      candidate=VideoPlayerController.file(File(file.path),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true)); await candidate.initialize();
+    if(busy||leavingProject)return;
+    leavingProject=true;
+    VideoPlayerController? candidate;
+    final old=player;
+    try {
+      if(!await confirmLeave(replacing:true)||!mounted)return;
+      setState(()=>busy=true);
+      await old?.pause();
+      await soundPreview.stopAll();
+      if(!mounted)return;
+      final file=await ImagePicker().pickVideo(source:ImageSource.gallery);
+      if(file==null||!mounted)return;
+      candidate=VideoPlayerController.file(File(file.path),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true));
+      await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
-      if(!mounted)return; final old=player;old?.removeListener(syncPlayback);if(clockRunning){frameTicker.stop();clockRunning=false;}resetClock(0);
-      setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);selectedTrack=null;quickTransparency=false;largePreview=false;guide=true;editorTab=0;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
-    } catch(e){message(error(e));} finally{await candidate?.dispose();if(mounted)setState(()=>busy=false);}
+      if(!mounted)return;
+      final next=TableDraft(candidate.value.duration.inMilliseconds/1000);
+      // Do not discard the current project until the new video is ready.
+      old?.removeListener(syncPlayback);
+      stopProjectClock();
+      setState((){
+        clearProjectUi();player=candidate;path=file.path;draft=next;
+        status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';
+      });
+      candidate=null;
+      player!.addListener(syncPlayback);syncPlayback();
+      await old?.dispose();
+    }catch(e){if(mounted)message(error(e));}
+    finally{
+      try{await candidate?.dispose();}
+      finally{leavingProject=false;if(mounted)setState(()=>busy=false);}
+    }
   }
   Future<String?> askKey() async {
     String key=''; return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('تحلیل هوشمند'),content:Column(mainAxisSize:MainAxisSize.min,children:[const Text('صدا و حداکثر چهار فریم نمونه به OpenAI ارسال می‌شود. کلید فقط برای همین درخواست استفاده می‌شود. API هزینه مستقل دارد.'),TextField(obscureText:true,textDirection:TextDirection.ltr,onChanged:(v)=>key=v,decoration:const InputDecoration(labelText:'API key'))]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,key.trim()),child:const Text('تحلیل'))]));
@@ -364,7 +442,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   }
   void selectTrack(TrackId id){
     final m=draft;if(m==null||busy||!m.tracks.contains(id))return;
-    if(selectedTrack!=id)setState((){selectedTrack=id;quickTransparency=false;});
+    if(selectedTrack!=id)setState((){selectedTrack=id;quickTransparency=false;editorTab=0;});
   }
   Future<void> openTrack(TrackId id) async{
     selectTrack(id);
@@ -528,28 +606,38 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     final p=player;if(p?.value.isPlaying==true)unawaited(p!.pause().catchError((Object e){debugPrint('Pause: $e');}));
     setState((){quickTransparency=true;guide=true;});
   }
+  Widget toolbarTool(IconData icon,String name,VoidCallback action)=>SizedBox(width:76,child:Tooltip(
+    message:name,child:InkWell(onTap:busy?null:action,borderRadius:BorderRadius.circular(8),child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+      Icon(icon,size:22),const SizedBox(height:3),Text(name,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),
+    ]))));
+  Widget toolbarHeader(String label,{required bool selected})=>SizedBox(height:34,child:Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Row(children:[
+    Expanded(child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,fontWeight:FontWeight.bold))),
+    TextButton.icon(
+      key:const ValueKey('new-video'),
+      style:TextButton.styleFrom(visualDensity:VisualDensity.compact,padding:const EdgeInsets.symmetric(horizontal:6),minimumSize:const Size(0,34),tapTargetSize:MaterialTapTargetSize.shrinkWrap),
+      onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library_outlined,size:16),label:const Text('فیلم جدید',style:TextStyle(fontSize:11))),
+    if(selected)InkWell(onTap:busy?null:()=>setState((){selectedTrack=null;quickTransparency=false;editorTab=0;}),child:const Padding(padding:EdgeInsets.all(5),child:Icon(Icons.close,size:18))),
+  ])));
   Widget selectedToolbar(TableDraft m){
     final id=selectedTrack;
-    if(id==null||!m.tracks.contains(id))return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:SizedBox(height:52,child:Row(mainAxisAlignment:MainAxisAlignment.spaceEvenly,children:[
-      TextButton.icon(onPressed:busy?null:()=>selectTrack(const TrackId(-1,0)),icon:const Icon(Icons.table_chart_outlined),label:const Text('جدول')),
-      TextButton.icon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('هوش مصنوعی')),
-      TextButton.icon(onPressed:busy?null:newManualTable,icon:const Icon(Icons.add),label:const Text('جدید')),
-    ])));
-    final label=id.isTable?'کل جدول':id.isHeader?'سرستون ${id.col+1}':'سطر ${id.row}، ستون ${id.col+1}';
-    Widget tool(IconData icon,String name,VoidCallback action)=>SizedBox(width:70,child:InkWell(
-      onTap:busy?null:action,borderRadius:BorderRadius.circular(8),child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-        Icon(icon,size:22),const SizedBox(height:3),Text(name,maxLines:1,style:const TextStyle(fontSize:11)),
-      ])));
-    return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:Column(mainAxisSize:MainAxisSize.min,children:[
-      Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Row(children:[
-        Expanded(child:Text('$label • ${m.trackStart(id).toStringAsFixed(2)}–${m.trackEnd(id).toStringAsFixed(2)}s',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,fontWeight:FontWeight.bold))),
-        InkWell(onTap:()=>setState((){selectedTrack=null;quickTransparency=false;}),child:const Padding(padding:EdgeInsets.all(5),child:Icon(Icons.close,size:18))),
+    if(id==null||!m.tracks.contains(id))return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:Column(mainAxisSize:MainAxisSize.min,children:[
+      toolbarHeader('ابزارهای پروژه',selected:false),
+      SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,key:const PageStorageKey('project-tools'),children:[
+        toolbarTool(Icons.table_chart_outlined,'جدول',()=>selectTrack(const TrackId(-1,0))),
+        toolbarTool(Icons.auto_awesome,'هوش مصنوعی',()=>unawaited(analyze())),
+        toolbarTool(Icons.add_box_outlined,'جدول جدید',()=>unawaited(newManualTable())),
+        toolbarTool(Icons.file_upload_outlined,'خروجی',()=>unawaited(export())),
       ])),
+    ]));
+    final label=id.isTable?'کل جدول':id.isHeader?'سرستون ${id.col+1}':'سطر ${id.row}، ستون ${id.col+1}';
+    Widget tool(IconData icon,String name,VoidCallback action)=>toolbarTool(icon,name,action);
+    return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:Column(mainAxisSize:MainAxisSize.min,children:[
+      toolbarHeader('$label • ${m.trackStart(id).toStringAsFixed(2)}–${m.trackEnd(id).toStringAsFixed(2)}s',selected:true),
       if(id.isTable&&quickTransparency)SizedBox(height:52,child:Row(children:[
         IconButton(tooltip:'بازگشت به ابزار جدول',onPressed:()=>setState(()=>quickTransparency=false),icon:const Icon(Icons.arrow_back)),
         Text('شفافیت ${(m.transparency*100).round()}٪',style:const TextStyle(fontSize:11)),
         Expanded(child:Slider(key:const ValueKey('live-transparency'),min:0,max:1,value:m.transparency,onChanged:busy?null:(v)=>setState(()=>m.transparency=v))),
-      ]))else SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,children:[
+      ]))else SizedBox(height:52,child:ListView(key:PageStorageKey(id.isTable?'table-tools':id.isHeader?'header-tools':'cell-tools'),scrollDirection:Axis.horizontal,children:[
         if(id.isTable)...[
           tool(Icons.aspect_ratio,'ابعاد جدول',()=>unawaited(tableAppearance())),
           tool(Icons.grid_view,'استایل جدول',()=>unawaited(designGallery())),
@@ -675,19 +763,20 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     queuedTimelineSeek=value;
     if(timelineSeekRunning)return;
     timelineSeekRunning=true;
+    final epoch=videoEpoch;
     seeking=true;syncPlayback();
     if(guide)setState(()=>guide=false);
     double target=value;
     try{
       if(p.value.isPlaying)await p.pause();
-      while(mounted&&p==player&&queuedTimelineSeek!=null){
+      while(mounted&&p==player&&epoch==videoEpoch&&queuedTimelineSeek!=null){
         target=queuedTimelineSeek!;queuedTimelineSeek=null;
         frameTime.value=target;
         await p.seekTo(Duration(microseconds:(target*1000000).round()));
       }
-      if(mounted&&p==player)resetClock(target);
-    }catch(e){if(mounted)message(error(e));}
-    finally{timelineSeekRunning=false;queuedTimelineSeek=null;seeking=false;if(mounted)syncPlayback();}
+      if(mounted&&p==player&&epoch==videoEpoch)resetClock(target);
+    }catch(e){if(mounted&&epoch==videoEpoch)message(error(e));}
+    finally{if(epoch==videoEpoch){timelineSeekRunning=false;queuedTimelineSeek=null;seeking=false;if(mounted)syncPlayback();}}
   }
   double? parseTime(String s){const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}return double.tryParse(s.replaceAll('٫','.').trim());}
   Future<void> editTableBoundary(TableDraft m,{required bool entry}) async {
@@ -776,24 +865,29 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   ]);
   @override Widget build(BuildContext context){
     final p=player,m=draft;
-    return Scaffold(
-      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.8',style:TextStyle(fontSize:17)),actions:[
+    return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
+      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:'بازگشت به انتخاب فیلم',onPressed:busy?null:()=>unawaited(returnToVideoPicker()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.4.9',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
-        IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
+        IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
         if(p!=null)PopupMenuButton<String>(tooltip:'عملیات پروژه',enabled:!busy,onSelected:(v){
-          if(v=='ai'){unawaited(analyze());}
+          if(v=='video'){unawaited(importVideo());}
+          else if(v=='home'){unawaited(returnToVideoPicker());}
+          else if(v=='ai'){unawaited(analyze());}
           else if(v=='new'){unawaited(newManualTable());}
           else if(v=='guide'){setState(()=>guide=!guide);}
           else if(v=='status'){unawaited(showEditorStatus());}
         },itemBuilder:(_)=>[
+          const PopupMenuItem(value:'video',child:Text('وارد کردن فیلم جدید')),
+          const PopupMenuItem(value:'home',child:Text('بازگشت به انتخاب فیلم')),
           const PopupMenuItem(value:'ai',child:Text('پیشنهاد هوش مصنوعی')),
           const PopupMenuItem(value:'new',child:Text('جدول دستی جدید')),
           PopupMenuItem(value:'guide',child:Text(guide?'خاموش کردن راهنمای موقعیت':'روشن کردن راهنمای موقعیت')),
           const PopupMenuItem(value:'status',child:Text('وضعیت پروژه و موتور خروجی')),
         ]),
       ]),
-      body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      bottomNavigationBar:p==null||m==null?null:SafeArea(top:false,child:KeyedSubtree(key:const ValueKey('fixed-editor-toolbar'),child:selectedToolbar(m))),
+      body:SafeArea(bottom:p==null,child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
         const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),
         FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),
         if(busy)const CircularProgressIndicator(),
@@ -814,11 +908,10 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
                 onTrimStart:(){if(p.value.isPlaying)unawaited(p.pause().catchError((Object e){debugPrint('Pause: $e');}));}),
               if(editorTab!=0)contextualSettings(m)else const SizedBox.shrink(),
             ]))),
-            if(editorTab==0)selectedToolbar(m),
-          ]))else selectedToolbar(m),
+          ])),
         ])),
       ])),
-    );
+    ));
   }
 }
 

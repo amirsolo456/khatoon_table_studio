@@ -47,10 +47,12 @@ class SoundPreview {
   final Map<String,VideoPlayerController> _players={};
   Future<void> _queue=Future.value();
   bool _closed=false;
+  int _epoch=0;
 
   Future<void> play(String kind,double volume) {
+    final epoch=_epoch;
     final job=_queue.then((_) async {
-      if(_closed||volume<=0||kind=='none')return;
+      if(_closed||epoch!=_epoch||volume<=0||kind=='none')return;
       var p=_players[kind];
       if(p==null){
         if(_players.length>=6){
@@ -76,12 +78,22 @@ class SoundPreview {
           p=candidate;_players[kind]=candidate;
         }catch(_){await candidate.dispose();rethrow;}
       }
-      if(_closed)return;
+      if(_closed||epoch!=_epoch)return;
       await p.pause();
       await p.seekTo(Duration.zero);
       await p.setVolume(volume.clamp(0.0,1.0).toDouble());
+      if(_closed||epoch!=_epoch)return;
       await p.play();
       if(p.value.hasError)throw StateError(p.value.errorDescription??'Audio playback failed');
+    });
+    _queue=job.then<void>((_) {},onError:(Object e,StackTrace s){});
+    return job;
+  }
+
+  Future<void> stopAll(){
+    _epoch++;
+    final job=_queue.then((_)async{
+      for(final p in _players.values){try{await p.pause();await p.seekTo(Duration.zero);}catch(_){}}
     });
     _queue=job.then<void>((_) {},onError:(Object e,StackTrace s){});
     return job;
