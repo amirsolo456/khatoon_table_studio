@@ -48,6 +48,14 @@ dependencies {
 }
 '@
     }
+    if ($g -notmatch 'com\.microsoft\.onnxruntime:onnxruntime-android:') {
+        $g += @'
+
+dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+}
+'@
+    }
     [IO.File]::WriteAllText($kts,$g,$utf8)
 } elseif (Test-Path $groovy) {
     $g = [IO.File]::ReadAllText($groovy)
@@ -58,6 +66,14 @@ dependencies {
 dependencies {
     implementation 'androidx.media3:media3-transformer:1.5.1'
     implementation 'androidx.media3:media3-effect:1.5.1'
+}
+'@
+    }
+    if ($g -notmatch 'com\.microsoft\.onnxruntime:onnxruntime-android:') {
+        $g += @'
+
+dependencies {
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
 }
 '@
     }
@@ -88,7 +104,7 @@ if (!$doc.SelectSingleNode('/manifest/uses-permission[@android:name="android.per
 }
 $doc.Save($manifest)
 Write-Host "Launcher: $before -> $bridgeActivity"
-Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.4.9)'
+Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.5.0)'
 Push-Location $root
 try {
     flutter pub get

@@ -22,6 +22,7 @@ final class SoundEffects {
   if(at>=m.start&&at<m.end&&!kind.equals("none")&&volume>0)events.add(new Event(at,kind,volume));
  }
  static List<Event> events(TableModel m){
+  if(!m.tableVisible)return Collections.emptyList();
   ArrayList<Event> raw=new ArrayList<>();
   for(int c=0;c<m.headers.size();c++)if(!m.headers.get(c).trim().isEmpty()&&m.window(m.headerTimes.get(c),m.headerClips.get(c),true).visible(m.headerTimes.get(c)))addEvent(raw,m,m.headerTimes.get(c),m.headerSound,m.headerSoundVolume);
   for(ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell c:row)if(!c.text.trim().isEmpty()&&m.window(c.at,c.clip,false).visible(c.at))addEvent(raw,m,c.at,m.sound,m.soundVolume);

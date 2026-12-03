@@ -1,0 +1,216 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'offline_ai.dart';
+import 'spatial_caption.dart';
+import 'spatial_painter.dart';
+import 'persian_fonts.dart';
+
+class SpatialResult{
+  final SpatialTrack track;
+  final bool tableVisible;
+  const SpatialResult(this.track,this.tableVisible);
+}
+class SpatialEditorPage extends StatefulWidget{
+  final SpatialTrack initial;
+  final bool tableVisible;
+  final String video;
+  final double duration,playhead,aspect;
+  const SpatialEditorPage({super.key,required this.initial,required this.tableVisible,required this.video,required this.duration,required this.playhead,required this.aspect});
+  @override State<SpatialEditorPage> createState()=>_SpatialEditorPageState();
+}
+class _SpatialEditorPageState extends State<SpatialEditorPage>{
+  late final SpatialTrack track=widget.initial.copy(widget.duration);
+  late bool tableVisible=widget.tableVisible;
+  late double frameTime=widget.playhead.clamp(0,widget.duration).toDouble();
+  late double aspect=widget.aspect;
+  Uint8List? frame;
+  bool busy=false,scanning=false,stopScan=false;
+  String status='',scene='unknown';
+  List<SurfacePlacement> candidates=[];
+  SpatialCue? selected;
+  bool individual=false;
+  double skew=0,taper=0;
+  static const _bridge=MethodChannel('ir.khatoon/table');
+  @override void initState(){
+    super.initState();
+    if(track.cues.isNotEmpty){selected=track.at(frameTime)??track.cues.first;individual=selected!.placement!=null;if(track.at(frameTime)==null)frameTime=(selected!.start+selected!.end)/2;}
+    WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)loadFrame();});
+  }
+  @override void dispose(){unawaited(_bridge.invokeMethod<void>('sceneRelease').catchError((Object _){}));super.dispose();}
+  SurfacePlacement get placement=>individual&&selected!=null?(selected!.placement??track.placement):track.placement;
+  SpatialCue get example=>SpatialCue(selected?.text??'نمونه زیرنویس فارسی',0,1,placement:placement);
+  void setPlacement(SurfacePlacement p){
+    setState((){if(individual&&selected!=null){selected!.placement=p;}else{track.placement=p;}});
+  }
+  Future<void> loadFrame({bool analyze=false})async{
+    if(busy)return;
+    setState((){busy=true;status=analyze?'تحلیل آفلاین سطح و عمق…':'خواندن فریم…';candidates=[];scene='unknown';});
+    try{
+      final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':frameTime,'analyze':analyze});
+      if(!mounted)return;
+      if(r==null||r['frame'] is! Uint8List)throw StateError('فریم در دسترس نیست');
+      setState((){
+        frame=r['frame'] as Uint8List;aspect=(r['aspect'] as num?)?.toDouble()??aspect;
+        candidates=(r['candidates'] as List? ?? []).whereType<Map>().map(SurfacePlacement.fromJson).where((p)=>p.type!='manual').toList();
+        scene=r['scene']?.toString()??'unknown';
+        status=analyze?(candidates.isEmpty?'سطح مناسب پیدا نشد؛ دستی تنظیم کنید.':'یک سطح پیشنهادی را انتخاب کنید.'): '';
+      });
+    }catch(e){if(mounted)setState(()=>status='$e');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> transcribe()async{
+    if(busy)return;
+    if(track.cues.isNotEmpty){
+      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('جایگزینی زیرنویس‌ها؟'),content:const Text('متن و زمان‌های فعلی زیرنویس با متن جدید جایگزین می‌شوند.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('تولید'))]));
+      if(yes!=true||!mounted)return;
+    }
+    bool refresh=false;
+    setState(()=>busy=true);
+    try{
+      final speech=await OfflineAi.transcribe(widget.video,widget.duration,(s){if(mounted)setState(()=>status=s);});
+      final cues=captionsFromSpeech(speech,widget.duration);
+      if(!mounted)return;
+      if(cues.isEmpty){setState(()=>status='متن زمان‌دار پیدا نشد؛ زیرنویس دستی در دسترس است.');return;}
+      setState((){
+        track.cues..clear()..addAll(cues);selected=cues.first;individual=false;frameTime=(selected!.start+selected!.end)/2;refresh=true;
+        status='${cues.length} زیرنویس تولید شد؛ متن و زمان‌ها را بازبینی کنید.';
+      });
+    }catch(e){if(mounted)setState(()=>status='$e');}
+    finally{if(mounted){setState(()=>busy=false);if(refresh)await loadFrame();}}
+  }
+  Future<void> scanVideo()async{
+    if(busy||track.cues.isEmpty)return;
+    String surface='wall';
+    final chosen=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
+      title:const Text('اسنپ چندفریمی'),
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('حداکثر ۸ فریم در زمان زیرنویس‌ها بررسی می‌شود. فقط زیرنویس‌هایی که نزدیک فریم بررسی‌شده‌اند و سطح انتخابی پیدا شده، جایگاه مستقل می‌گیرند. سایر جایگاه‌ها حفظ می‌شوند.'),
+        DropdownButtonFormField<String>(initialValue:surface,items:surfaceLabels.entries.where((e)=>e.key!='manual').map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:(v){if(v!=null)local(()=>surface=v);}),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,surface),child:const Text('تحلیل و اسنپ'))],
+    )));
+    if(chosen==null||!mounted||busy)return;
+    final ordered=[...track.cues]..sort((a,b)=>a.start.compareTo(b.start));
+    final n=ordered.length<8?ordered.length:8;
+    final targets=List.generate(n,(i)=>ordered[n==1?0:(i*(ordered.length-1)/(n-1)).round()]);
+    final samples=<({double time,SurfacePlacement? place})>[];
+    setState((){busy=true;scanning=true;stopScan=false;status='تحلیل چند فریم…';candidates=[];});
+    String? failure;
+    try{
+      for(var i=0;i<targets.length;i++){
+        if(stopScan||!mounted)break;
+        final t=(targets[i].start+targets[i].end)/2;
+        setState(()=>status='تحلیل فریم ${i+1} از $n');
+        final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':t,'analyze':true});
+        if(!mounted)break;
+        final found=(r?['candidates'] as List? ?? []).whereType<Map>().map(SurfacePlacement.fromJson).where((p)=>p.type==chosen).toList();
+        samples.add((time:t,place:found.isEmpty?null:found.first));
+      }
+    }catch(e){failure='$e';}
+    finally{
+      if(mounted)setState((){
+        var applied=0;
+        for(final cue in ordered){
+          if(samples.isEmpty)break;
+          final t=(cue.start+cue.end)/2;
+          final nearest=samples.reduce((a,b)=>(a.time-t).abs()<=(b.time-t).abs()?a:b);
+          // Never extrapolate to distant, unchecked parts of the film.
+          if(nearest.place!=null&&(nearest.time-t).abs()<=1.5){cue.placement=nearest.place;applied++;}
+        }
+        individual=selected?.placement!=null;
+        busy=false;scanning=false;
+        status='اسنپ $applied از ${ordered.length} زیرنویس؛ ${stopScan?'متوقف شد.':'بخش‌های بررسی‌نشده حفظ شدند.'}${failure==null?'':'\n$failure'}';
+      });
+    }
+  }
+  void select(SpatialCue cue){
+    setState((){selected=cue;individual=cue.placement!=null;frameTime=(cue.start+cue.end)/2;skew=0;taper=0;});
+    loadFrame();
+  }
+  double? parse(String s){
+    const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';
+    for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}
+    return double.tryParse(s.replaceAll('٫','.').trim());
+  }
+  Future<void> editCue(SpatialCue? old)async{
+    if(busy)return;
+    String text=old?.text??'',a=(old?.start??frameTime.clamp(0,widget.duration-.001)).toStringAsFixed(3),b=(old?.end??(frameTime+2).clamp(.001,widget.duration)).toStringAsFixed(3);
+    String? error;
+    final result=await showDialog<SpatialCue>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(title:Text(old==null?'زیرنویس جدید':'ویرایش زیرنویس'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      TextFormField(initialValue:text,maxLines:3,decoration:const InputDecoration(labelText:'متن فارسی'),onChanged:(v)=>text=v),
+      TextFormField(initialValue:a,textDirection:TextDirection.ltr,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'شروع (ثانیه)'),onChanged:(v)=>a=v),
+      TextFormField(initialValue:b,textDirection:TextDirection.ltr,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:InputDecoration(labelText:'پایان (ثانیه)',errorText:error),onChanged:(v)=>b=v),
+    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:(){
+      final s=parse(a),e=parse(b);if(s==null||e==null||!SpatialCue(text,s,e).valid(widget.duration)){local(()=>error='متن و بازه معتبر لازم است');return;}
+      if(track.cues.any((c)=>!identical(c,old)&&s<c.end&&e>c.start)){local(()=>error='این زمان با زیرنویس دیگری تداخل دارد');return;}
+      Navigator.pop(ctx,SpatialCue(text.trim(),s,e,placement:old?.placement));
+    },child:const Text('ذخیره'))])));
+    if(result==null||!mounted)return;
+    setState((){
+      if(old!=null)track.cues.remove(old);
+      track.cues.add(result);track.cues.sort((a,b)=>a.start.compareTo(b.start));
+      selected=result;individual=result.placement!=null;frameTime=(result.start+result.end)/2;
+    });
+    loadFrame();
+  }
+  Widget valueSlider(String label,double value,double min,double max,ValueChanged<double> change){
+    final hi=max<min?min:max;
+    return Row(children:[SizedBox(width:78,child:Text(label)),Expanded(child:Slider(min:min,max:hi,value:value.clamp(min,hi).toDouble(),onChanged:busy||hi==min?null:change))]);
+  }
+  @override Widget build(BuildContext context){
+    final p=placement;
+    return PopScope(canPop:!busy,child:Scaffold(appBar:AppBar(title:const Text('زیرنویس هوشمند محیطی'),actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context,SpatialResult(track,tableVisible)),child:const Text('اعمال'))]),
+      body:SafeArea(child:Column(children:[
+        Expanded(flex:4,child:Center(child:AspectRatio(aspectRatio:aspect>0?aspect:1,child:ClipRect(child:Stack(fit:StackFit.expand,children:[
+          if(frame!=null)Image.memory(frame!,fit:BoxFit.fill,gaplessPlayback:true)else const ColoredBox(color:Colors.black26),
+          CustomPaint(painter:SpatialPreviewPainter(track,example)),
+        ]))))),
+        if(busy)const LinearProgressIndicator(),
+        if(scanning)TextButton(onPressed:stopScan?null:()=>setState(()=>stopScan=true),child:const Text('توقف پس از فریم فعلی')),
+        if(status.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Text(status,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12))),
+        Expanded(flex:5,child:ListView(padding:const EdgeInsets.all(10),children:[
+          Row(children:[
+            Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:transcribe,icon:const Icon(Icons.subtitles),label:const Text('گفتار فارسی'))),
+            const SizedBox(width:6),
+            Expanded(child:FilledButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true),icon:const Icon(Icons.auto_awesome),label:const Text('تحلیل محیط'))),
+          ]),
+          Text('فریم مرجع: ${frameTime.toStringAsFixed(2)} ثانیه • ${scene=='outdoor'?'احتمالاً فضای باز':scene=='indoor'?'احتمالاً فضای بسته':'محیط نامشخص'}',style:const TextStyle(fontSize:12)),
+          Slider(min:0,max:widget.duration,value:frameTime.clamp(0,widget.duration).toDouble(),onChanged:busy?null:(v)=>setState(()=>frameTime=v),onChangeEnd:busy?null:(_)=>loadFrame()),
+          SwitchListTile(dense:true,value:individual,title:const Text('جایگاه مستقل زیرنویس انتخاب‌شده'),onChanged:busy||selected==null?null:(v)=>setState((){
+            individual=v;if(v){selected!.placement??=track.placement;}else{selected!.placement=null;}
+          })),
+          Wrap(spacing:6,runSpacing:6,children:[
+            for(final candidate in candidates)ActionChip(avatar:const Icon(Icons.auto_awesome,size:16),label:Text(surfaceLabels[candidate.type]??candidate.type),onPressed:busy?null:()=>setPlacement(candidate)),
+            ActionChip(label:const Text('جایگاه دستی'),onPressed:busy?null:()=>setPlacement(SurfacePlacement.manual())),
+          ]),
+          OutlinedButton.icon(onPressed:busy||track.cues.isEmpty?null:scanVideo,icon:const Icon(Icons.center_focus_strong),label:const Text('اسنپ چندفریمی')),
+          const Text('زاویه پیشنهادی بر اساس فریم مرجع است؛ اسنپ چندفریمی جایگاه نزدیک فریم‌های تحلیل‌شده را تنظیم می‌کند، نه رهگیری پیوسته.',style:TextStyle(fontSize:11)),
+          DropdownButtonFormField<String>(key:ValueKey(track.style),initialValue:track.style,decoration:const InputDecoration(labelText:'استایل نوشته'),items:spatialStyles.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:busy?null:(v){if(v!=null)setState(()=>track.style=v);}),
+          DropdownButtonFormField<String>(initialValue:persianFont(track.font).id,decoration:const InputDecoration(labelText:'فونت فارسی'),items:persianFonts.map((e)=>DropdownMenuItem(value:e.id,child:Text(e.name))).toList(),onChanged:busy?null:(v){if(v!=null)setState(()=>track.font=v);}),
+          Wrap(spacing:6,children:[for(final color in [0xfff5f5f5,0xff000000,0xffe6d5aa,0xffffd66a,0xffd32f2f,0xff1565c0,0xff00897b])ChoiceChip(label:CircleAvatar(radius:10,backgroundColor:Color(color)),selected:track.color==color,onSelected:busy?null:(_)=>setState(()=>track.color=color))]),
+          valueSlider('وضوح رنگ',track.opacity,0,1,(v)=>setState(()=>track.opacity=v)),
+          ExpansionTile(title:const Text('تنظیم دقیق پرسپکتیو و موقعیت'),children:[
+            valueSlider('موقعیت X',p.x,0,1-p.width,(v)=>setPlacement(p.moveResize(v,p.y,p.width,p.height))),
+            valueSlider('موقعیت Y',p.y,0,1-p.height,(v)=>setPlacement(p.moveResize(p.x,v,p.width,p.height))),
+            valueSlider('عرض',p.width,.08,1-p.x,(v)=>setPlacement(p.moveResize(p.x,p.y,v,p.height))),
+            valueSlider('ارتفاع',p.height,.03,1-p.y,(v)=>setPlacement(p.moveResize(p.x,p.y,p.width,v))),
+            valueSlider('شیب',skew,-.4,.4,(v){skew=v;setPlacement(p.withSkew(skew,taper));}),
+            valueSlider('پرسپکتیو',taper,-.35,.35,(v){taper=v;setPlacement(p.withSkew(skew,taper));}),
+          ]),
+          SwitchListTile(dense:true,value:tableVisible,onChanged:busy?null:(v)=>setState(()=>tableVisible=v),title:const Text('نمایش جدول در کنار زیرنویس')),
+          SwitchListTile(dense:true,value:track.enabled,onChanged:busy?null:(v)=>setState(()=>track.enabled=v),title:const Text('نمایش زیرنویس در خروجی')),
+          Row(children:[Expanded(child:Text('زیرنویس‌ها (${track.cues.length})')),IconButton(tooltip:'زیرنویس دستی',onPressed:busy||track.cues.length>=300?null:()=>editCue(null),icon:const Icon(Icons.add))]),
+          for(final cue in track.cues)ListTile(
+            dense:true,selected:identical(cue,selected),title:Text(cue.text,maxLines:2,overflow:TextOverflow.ellipsis),
+            subtitle:Text('${cue.start.toStringAsFixed(2)} – ${cue.end.toStringAsFixed(2)} s',textDirection:TextDirection.ltr),
+            onTap:busy?null:()=>select(cue),
+            trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'ویرایش',onPressed:busy?null:()=>editCue(cue),icon:const Icon(Icons.edit)),IconButton(tooltip:'حذف',onPressed:busy?null:()=>setState((){track.cues.remove(cue);if(identical(selected,cue)){selected=null;individual=false;}}),icon:const Icon(Icons.delete_outline))]),
+          ),
+        ])),
+      ])),
+      bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:FilledButton(onPressed:busy?null:()=>Navigator.pop(context,SpatialResult(track,tableVisible)),child:const Text('اعمال زیرنویس و بازگشت به تدوین')))),
+    ));
+  }
+}

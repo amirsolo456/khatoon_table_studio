@@ -14,13 +14,11 @@ class OfflineAi {
     if(path==null||path.isEmpty)throw StateError('مسیر مدل در دسترس نیست');
     return path;
   }
-  static Future<QaAnalysis> analyze(String video,double duration,void Function(String) report)async{
+  static Future<List<SpeechSpan>> transcribe(String video,double duration,void Function(String) report)async{
     if(duration<=0||duration>180)throw StateError('نسخه آزمایشی: فیلم حداکثر سه دقیقه');
     final dir=await directory();
-    for(final item in const [(speechName,180000000),(languageName,1200000000)]){
-      final file=File('$dir/${item.$1}');
-      if(!await file.exists()||await file.length()<item.$2)throw StateError('مدل نصب نیست: ${item.$1} — install-models.ps1 را روی کامپیوتر اجرا کنید.');
-    }
+    final speechFile=File('$dir/$speechName');
+    if(!await speechFile.exists()||await speechFile.length()<180000000)throw StateError('مدل گفتار نصب نیست: $speechName — install-models.ps1 را اجرا کنید.');
     report('استخراج صدای فیلم…');
     final audio=await bridge.invokeMapMethod<String,dynamic>('offlineAudio',{'path':video});
     if(audio==null||audio['path'] is! String)throw StateError('استخراج صدا ناموفق بود');
@@ -38,6 +36,13 @@ class OfflineAi {
     }finally{
       for(final file in [source,File('${source.path}.wav')]){try{if(await file.exists())await file.delete();}catch(_){}}
     }
+    return speech;
+  }
+  static Future<QaAnalysis> analyze(String video,double duration,void Function(String) report)async{
+    final dir=await directory();
+    final languageFile=File('$dir/$languageName');
+    if(!await languageFile.exists()||await languageFile.length()<1200000000)throw StateError('مدل زبانی نصب نیست: $languageName — install-models.ps1 را اجرا کنید.');
+    final speech=await transcribe(video,duration,report);
     if(speech.isEmpty)return const QaAnalysis([],[],warning:'گفتار زمان‌دار تشخیص داده نشد.');
     final numbered=qaModelInput(speech);
     if(speech.length>650||numbered.length>12500)return QaAnalysis(speech,markedQuestionFallback(speech,duration),warning:'متن طولانی است؛ فقط پیشنهادهای مبتنی بر علامت سؤال برای بازبینی دستی نمایش داده شده‌اند.');

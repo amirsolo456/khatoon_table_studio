@@ -1,6 +1,7 @@
 import 'sound_catalog.dart';
 import 'dart:math' as math;
 import 'persian_fonts.dart';
+import 'spatial_caption.dart';
 
 double bounded(num value, double min, double max) => value.isFinite ? value.clamp(min, max).toDouble() : min;
 double number(dynamic v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
@@ -137,6 +138,8 @@ const tableDesigns=[
 ];
 TableDesign designById(String id)=>tableDesigns.firstWhere((d)=>d.id==id,orElse:()=>tableDesigns.first);
 class TableDraft {
+ SpatialTrack spatial=SpatialTrack();
+ bool tableVisible=true;
  String designId='classic';
  int? backgroundColorOverride,lineColorOverride;
  int get backgroundColor=>backgroundColorOverride??design.background;
@@ -328,6 +331,8 @@ class TableDraft {
     final hs = j['headers'] is List ? j['headers'] as List : [];
     final rs = j['rows'] is List ? j['rows'] as List : [];
     final m = TableDraft(duration, rowCount: math.max(1, rs.length), columnCount: math.max(1, hs.length));
+    m.spatial=SpatialTrack.fromJson(j['spatial'],duration);
+    m.tableVisible=j['tableVisible']!=false;
     m.designId=designById(j['designId']?.toString()??'classic').id;
     m.showTitleOverride=j['showTitleOverride'] is bool?j['showTitleOverride'] as bool:null;
     m.backgroundColorOverride=readTableColor(j['backgroundColorOverride']);
@@ -370,5 +375,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'backgroundColorOverride':backgroundColorOverride,'lineColorOverride':lineColorOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontFamily':headerFontFamily,'cellFontFamily':cellFontFamily,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'spatial':spatial.toJson(),'tableVisible':tableVisible,'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'backgroundColorOverride':backgroundColorOverride,'lineColorOverride':lineColorOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontFamily':headerFontFamily,'cellFontFamily':cellFontFamily,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }

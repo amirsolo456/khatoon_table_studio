@@ -19,6 +19,8 @@ import 'persian_fonts.dart';
 import 'offline_ai.dart';
 import 'offline_qa.dart';
 import 'qa_review.dart';
+import 'spatial_editor.dart';
+import 'spatial_painter.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
@@ -67,7 +69,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.9'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.5.0'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -125,6 +127,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   void soundTick(){
     final p=player,m=draft;
     if(p==null||m==null)return;
+    if(!m.tableVisible){lastSoundTime=frameTime.value;return;}
     final t=frameTime.value, playing=p.value.isPlaying;
     if(!playing||busy||seeking||guide){lastSoundTime=t;return;}
     final prev=lastSoundTime<0?t-.001:lastSoundTime;
@@ -149,7 +152,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     return points.any(rect.contains)||rect.contains(focalPoint(points));
   }
   void beginPreview(PointerDownEvent e,TableDraft m,Size size){
-    if(busy)return;
+    if(busy||!m.tableVisible)return;
     setState((){
       previewTouches[e.pointer]=e.localPosition;
       // Either finger or the midpoint may select the table.
@@ -395,6 +398,17 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<String?> askKey() async {
     String key=''; return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('تحلیل هوشمند'),content:Column(mainAxisSize:MainAxisSize.min,children:[const Text('صدا و حداکثر چهار فریم نمونه به OpenAI ارسال می‌شود. کلید فقط برای همین درخواست استفاده می‌شود. API هزینه مستقل دارد.'),TextField(obscureText:true,textDirection:TextDirection.ltr,onChanged:(v)=>key=v,decoration:const InputDecoration(labelText:'API key'))]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,key.trim()),child:const Text('تحلیل'))]));
   }
+  Future<void> openSpatialEditor() async{
+    final m=draft,p=player,video=path;
+    if(m==null||p==null||video==null||busy||leavingProject)return;
+    await p.pause();await soundPreview.stopAll();
+    if(!mounted||draft!=m||player!=p)return;
+    final result=await Navigator.push<SpatialResult>(context,MaterialPageRoute(builder:(_)=>SpatialEditorPage(
+      initial:m.spatial,tableVisible:m.tableVisible&&(m.spatial.cues.isNotEmpty||m.title.trim().isNotEmpty||m.headers.any((s)=>s.trim().isNotEmpty)||m.rows.any((row)=>row.any((c)=>c.text.trim().isNotEmpty))),video:video,duration:duration,playhead:time,aspect:p.value.aspectRatio,
+    )));
+    if(result==null||!mounted||draft!=m||player!=p)return;
+    setState((){m.spatial=result.track;m.tableVisible=result.tableVisible;guide=false;editorTab=0;selectedTrack=null;quickTransparency=false;});
+  }
   Future<void> analyze() async {
     final old=draft,p=player,video=path;
     if(old==null||p==null||video==null||busy)return;
@@ -421,7 +435,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       })));
       reviewing=false;
       await p.pause();
-      if(mounted&&pairs!=null&&draft==old){final next=buildQaTable(old,pairs,duration);await p.seekTo(Duration.zero);resetClock(0);setState((){draft=next;selectedTrack=null;guide=false;editorTab=0;status='جدول سؤال و جواب آماده است';});}
+      if(mounted&&pairs!=null&&draft==old){final next=buildQaTable(old,pairs,duration)..tableVisible=true;await p.seekTo(Duration.zero);resetClock(0);setState((){draft=next;selectedTrack=null;guide=false;editorTab=0;status='جدول سؤال و جواب آماده است';});}
     }catch(e){if(mounted)message(error(e));}
     finally{if(mounted)setState(()=>busy=false);}
   }
@@ -431,18 +445,18 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     try{final result=await bridge.invokeMethod<String>('suggest',{'path':path,'key':key,'duration':duration});if(result==null)throw StateError('پاسخ خالی');
       final proposal=TableDraft.fromJson(jsonDecode(result) as Map<String,dynamic>,duration);if(!mounted)return;
       final accept=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(proposal.needed?'پیشنهاد هوش مصنوعی':'جدول ضروری تشخیص داده نشد'),content:SizedBox(width:360,child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text(proposal.reason),if(proposal.needed)...[const SizedBox(height:12),Text(proposal.title),Text(List.generate(proposal.headers.length,(c)=>'${proposal.headers[c]} (${proposal.headerTimes[c].toStringAsFixed(2)}s)').join(' | ')),for(final row in proposal.rows)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(row.map((c)=>'${c.text} (${c.at.toStringAsFixed(2)}s)').join(' | '))),AspectRatio(aspectRatio:player!.value.aspectRatio,child:Stack(fit:StackFit.expand,children:[const ColoredBox(color:Color(0xff34434a)),CustomPaint(painter:OverlayPainter(proposal,proposal.end,true))]))]]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رد؛ ادامه دستی')),if(proposal.needed)FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('قبول و ویرایش'))]));
-      if(mounted)setState((){if(accept==true){draft=proposal;selectedTrack=null;quickTransparency=false;largePreview=false;guide=true;editorTab=0;}status=accept==true?'پیشنهاد پذیرفته شد؛ متن و زمان‌ها را بررسی کنید':'جدول دستی قبلی حفظ شد';});
+      if(mounted)setState((){if(accept==true){proposal.spatial=draft!.spatial;proposal.tableVisible=true;draft=proposal;selectedTrack=null;quickTransparency=false;largePreview=false;guide=true;editorTab=0;}status=accept==true?'پیشنهاد پذیرفته شد؛ متن و زمان‌ها را بررسی کنید':'جدول دستی قبلی حفظ شد';});
     }catch(e){if(mounted){setState(()=>status='تحلیل ناموفق؛ حالت دستی در دسترس است');message(error(e));}}finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> export() async {
-    if(draft!.end<=draft!.start){message('بازه نمایش جدول نامعتبر است');return;}
+    if(draft!.tableVisible&&draft!.end<=draft!.start){message('بازه نمایش جدول نامعتبر است');return;}
     await player!.pause();if(!mounted)return;setState((){busy=true;exporting=true;progress=0;guide=false;status='در حال خروجی گرفتن…';});
     ticker=Timer.periodic(const Duration(milliseconds:500),(_)async{try{final p=await bridge.invokeMethod<int>('progress');if(mounted&&exporting&&p!=null&&p>=0)setState(()=>progress=p/100);}catch(_){} });
     try{final saved=await bridge.invokeMethod<String>('export',{'path':path,'duration':duration,'table':jsonEncode(draft!.toJson())});if(mounted){setState(()=>status='فیلم در گالری ذخیره شد');message(saved??'خروجی ذخیره شد');}}catch(e){if(mounted){setState(()=>status='خروجی تکمیل نشد');message(error(e));}}finally{ticker?.cancel();if(mounted)setState((){busy=false;exporting=false;});}
   }
   void selectTrack(TrackId id){
     final m=draft;if(m==null||busy||!m.tracks.contains(id))return;
-    if(selectedTrack!=id)setState((){selectedTrack=id;quickTransparency=false;editorTab=0;});
+    if(selectedTrack!=id||!m.tableVisible)setState((){selectedTrack=id;quickTransparency=false;editorTab=0;m.tableVisible=true;});
   }
   Future<void> openTrack(TrackId id) async{
     selectTrack(id);
@@ -616,6 +630,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       key:const ValueKey('new-video'),
       style:TextButton.styleFrom(visualDensity:VisualDensity.compact,padding:const EdgeInsets.symmetric(horizontal:6),minimumSize:const Size(0,34),tapTargetSize:MaterialTapTargetSize.shrinkWrap),
       onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library_outlined,size:16),label:const Text('فیلم جدید',style:TextStyle(fontSize:11))),
+    IconButton(tooltip:'زیرنویس محیطی',visualDensity:VisualDensity.compact,padding:EdgeInsets.zero,constraints:const BoxConstraints.tightFor(width:34,height:34),onPressed:busy?null:openSpatialEditor,icon:const Icon(Icons.subtitles_outlined,size:19)),
     if(selected)InkWell(onTap:busy?null:()=>setState((){selectedTrack=null;quickTransparency=false;editorTab=0;}),child:const Padding(padding:EdgeInsets.all(5),child:Icon(Icons.close,size:18))),
   ])));
   Widget selectedToolbar(TableDraft m){
@@ -625,6 +640,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,key:const PageStorageKey('project-tools'),children:[
         toolbarTool(Icons.table_chart_outlined,'جدول',()=>selectTrack(const TrackId(-1,0))),
         toolbarTool(Icons.auto_awesome,'هوش مصنوعی',()=>unawaited(analyze())),
+        toolbarTool(Icons.subtitles_outlined,'زیرنویس محیطی',()=>unawaited(openSpatialEditor())),
         toolbarTool(Icons.add_box_outlined,'جدول جدید',()=>unawaited(newManualTable())),
         toolbarTool(Icons.file_upload_outlined,'خروجی',()=>unawaited(export())),
       ])),
@@ -832,7 +848,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> newManualTable() async{
     final m=draft;if(m==null||busy)return;
     final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));
-    if(yes==true&&mounted&&draft==m)setState((){draft=TableDraft(duration);selectedTrack=const TrackId(-1,0);quickTransparency=false;largePreview=false;guide=true;editorTab=0;});
+    if(yes==true&&mounted&&draft==m)setState((){draft=TableDraft(duration)..spatial=m.spatial;selectedTrack=const TrackId(-1,0);quickTransparency=false;largePreview=false;guide=true;editorTab=0;});
   }
   Future<void> showEditorStatus() async{
     await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('وضعیت پروژه'),content:Text('$status\n\n$nativeStatus'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('بستن'))]));
@@ -866,13 +882,14 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
-      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:'بازگشت به انتخاب فیلم',onPressed:busy?null:()=>unawaited(returnToVideoPicker()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.4.9',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:'بازگشت به انتخاب فیلم',onPressed:busy?null:()=>unawaited(returnToVideoPicker()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.0',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
         if(p!=null)PopupMenuButton<String>(tooltip:'عملیات پروژه',enabled:!busy,onSelected:(v){
           if(v=='video'){unawaited(importVideo());}
           else if(v=='home'){unawaited(returnToVideoPicker());}
+          else if(v=='spatial'){unawaited(openSpatialEditor());}
           else if(v=='ai'){unawaited(analyze());}
           else if(v=='new'){unawaited(newManualTable());}
           else if(v=='guide'){setState(()=>guide=!guide);}
@@ -880,6 +897,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         },itemBuilder:(_)=>[
           const PopupMenuItem(value:'video',child:Text('وارد کردن فیلم جدید')),
           const PopupMenuItem(value:'home',child:Text('بازگشت به انتخاب فیلم')),
+          const PopupMenuItem(value:'spatial',child:Text('زیرنویس هوشمند محیطی')),
           const PopupMenuItem(value:'ai',child:Text('پیشنهاد هوش مصنوعی')),
           const PopupMenuItem(value:'new',child:Text('جدول دستی جدید')),
           PopupMenuItem(value:'guide',child:Text(guide?'خاموش کردن راهنمای موقعیت':'روشن کردن راهنمای موقعیت')),
@@ -921,6 +939,10 @@ class OverlayPainter extends CustomPainter {
   OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock}):super(repaint:frameClock);
   double get t=>frameClock?.value??initialTime;
   @override void paint(Canvas canvas,Size s){
+    if(m.tableVisible)paintTable(canvas,s);
+    drawSpatialCaption(canvas,s,m.spatial,m.spatial.at(t));
+  }
+  void paintTable(Canvas canvas,Size s){
     final motion=m.motionAt(t,guide:guide);
     if(!motion.visible)return;
     final x=m.x*s.width,y=m.y*s.height,w=m.w*s.width,h=m.h*s.height;

@@ -1,0 +1,108 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'offline_qa.dart';
+
+const spatialStyles={'clean':'نوشته سینمایی','spray':'اسپری روی سطح','paint':'رنگ روی دیوار','chalk':'گچ روی سطح','shadow':'برجسته با سایه'};
+const surfaceLabels={'wall':'دیوار / ساختمان','ground':'زمین / کف','sky':'آسمان','manual':'دستی'};
+double _num(dynamic x,double fallback)=>x is num&&x.isFinite?x.toDouble():fallback;
+double _clamp(double x,double a,double b)=>x.clamp(a,b).toDouble();
+
+/// Normalized TL, TR, BR, BL corners. Projective geometry is 2D and does
+/// not claim camera calibration or 3D tracking.
+class SurfacePlacement{
+  final String type;
+  final List<double> quad;
+  final double score;
+  SurfacePlacement(this.type,List<double> quad,{this.score=0}):quad=List.unmodifiable(quad);
+  factory SurfacePlacement.manual({double x=.14,double y=.72,double w=.72,double h=.11})=>SurfacePlacement('manual',[x,y,x+w,y,x+w,y+h,x,y+h]);
+  factory SurfacePlacement.fromJson(Map j){
+    final raw=j['quad'];
+    final q=raw is List&&raw.length==8?raw.map((v)=>_clamp(_num(v,0),0,1)).toList():<double>[];
+    if(!validQuad(q))return SurfacePlacement.manual();
+    return SurfacePlacement(surfaceLabels.containsKey(j['type'])?j['type'] as String:'manual',q,score:_clamp(_num(j['score'],0),0,1));
+  }
+  static bool validQuad(List<double> q){
+    if(q.length!=8||q.any((v)=>!v.isFinite||v<0||v>1))return false;
+    for(var i=0;i<4;i++){
+      final a=i*2,b=((i+1)%4)*2,c=((i+2)%4)*2;
+      if((q[b]-q[a])*(q[c+1]-q[b+1])-(q[b+1]-q[a+1])*(q[c]-q[b])<=.00001)return false;
+    }
+    return true;
+  }
+  Map<String,dynamic> toJson()=>{'type':type,'quad':quad,'score':score};
+  double get x=>[quad[0],quad[2],quad[4],quad[6]].reduce(math.min);
+  double get y=>[quad[1],quad[3],quad[5],quad[7]].reduce(math.min);
+  double get width=>[quad[0],quad[2],quad[4],quad[6]].reduce(math.max)-x;
+  double get height=>[quad[1],quad[3],quad[5],quad[7]].reduce(math.max)-y;
+  SurfacePlacement moveResize(double x,double y,double w,double h){
+    w=_clamp(w,.08,1);h=_clamp(h,.03,1);x=_clamp(x,0,1-w);y=_clamp(y,0,1-h);
+    final oldX=this.x,oldY=this.y,ow=width,oh=height;
+    return SurfacePlacement('manual',List.generate(8,(i)=>i.isEven?x+(quad[i]-oldX)*w/ow:y+(quad[i]-oldY)*h/oh));
+  }
+  SurfacePlacement withSkew(double v,double taper){
+    final a=x,b=y,w=width,h=height,s=_clamp(v,-.4,.4)*h,t=_clamp(taper,-.35,.35)*w;
+    final top=b+math.max(0,-s),bottom=b+h-math.max(0,s);
+    final q=<double>[a+math.max(t,0.0),top,a+w-math.max(t,0.0),top+s,a+w+math.min(t,0.0),bottom+s,a-math.min(t,0.0),bottom];
+    return validQuad(q)?SurfacePlacement('manual',q):this;
+  }
+  /// Matrix maps a source rectangle to this quadrilateral, column major.
+  Float64List? transform(double width,double height,double sw,double sh){
+    final q=List.generate(8,(i)=>quad[i]*(i.isEven?width:height));
+    final x0=q[0],y0=q[1],x1=q[2],y1=q[3],x2=q[4],y2=q[5],x3=q[6],y3=q[7];
+    final dx1=x1-x2,dx2=x3-x2,dx3=x0-x1+x2-x3,dy1=y1-y2,dy2=y3-y2,dy3=y0-y1+y2-y3;
+    final den=dx1*dy2-dx2*dy1;
+    if(den.abs()<1e-8||sw<=0||sh<=0)return null;
+    final g=(dx3*dy2-dx2*dy3)/den,h=(dx1*dy3-dx3*dy1)/den;
+    final a=x1-x0+g*x1,b=x3-x0+h*x3,d=y1-y0+g*y1,e=y3-y0+h*y3;
+    if(1+g<=.001||1+h<=.001||1+g+h<=.001)return null;
+    return Float64List.fromList([a/sw,d/sw,0,g/sw,b/sh,e/sh,0,h/sh,0,0,1,0,x0,y0,0,1]);
+  }
+}
+class SpatialCue{
+  String text;
+  double start,end;
+  SurfacePlacement? placement;
+  SpatialCue(this.text,this.start,this.end,{this.placement});
+  factory SpatialCue.fromJson(Map j)=>SpatialCue(j['text']?.toString()??'',_num(j['start'],0),_num(j['end'],0),placement:j['placement'] is Map?SurfacePlacement.fromJson(j['placement'] as Map):null);
+  Map<String,dynamic> toJson()=>{'text':text,'start':start,'end':end,'placement':placement?.toJson()};
+  bool valid(double duration)=>text.trim().isNotEmpty&&start.isFinite&&end.isFinite&&start>=0&&end>start&&end<=duration;
+}
+class SpatialTrack{
+  final List<SpatialCue> cues;
+  SurfacePlacement placement;
+  String style,font;
+  int color;
+  double opacity;
+  bool enabled;
+  SpatialTrack({List<SpatialCue>? cues,SurfacePlacement? placement,this.style='spray',this.font='vazirmatn',this.color=0xfff5f5f5,this.opacity=.88,this.enabled=true}):cues=cues??[],placement=placement??SurfacePlacement.manual();
+  factory SpatialTrack.fromJson(dynamic value,double duration){
+    if(value is! Map)return SpatialTrack();
+    final list=value['cues'] is List?(value['cues'] as List).whereType<Map>().take(300).map(SpatialCue.fromJson).where((c)=>c.valid(duration)).toList():<SpatialCue>[];
+    list.sort((a,b)=>a.start.compareTo(b.start));
+    return SpatialTrack(cues:list,placement:value['placement'] is Map?SurfacePlacement.fromJson(value['placement'] as Map):null,
+      style:spatialStyles.containsKey(value['style'])?value['style'] as String:'spray',font:value['font']?.toString()??'vazirmatn',
+      color:0xff000000|(_num(value['color'],0xfff5f5f5).toInt()&0xffffff),opacity:_clamp(_num(value['opacity'],.88),0,1),enabled:value['enabled']!=false);
+  }
+  Map<String,dynamic> toJson()=>{'cues':cues.map((c)=>c.toJson()).toList(),'placement':placement.toJson(),'style':style,'font':font,'color':color,'opacity':opacity,'enabled':enabled};
+  SpatialCue? at(double t){if(!enabled)return null;for(final c in cues){if(t>=c.start&&t<c.end)return c;}return null;}
+  SpatialTrack copy(double duration)=>SpatialTrack.fromJson(toJson(),duration);
+}
+/// Group time-aligned speech into readable short captions, not Q&A.
+List<SpatialCue> captionsFromSpeech(List<SpeechSpan> spans,double duration){
+  final out=<SpatialCue>[];
+  int first=0;
+  for(var i=0;i<spans.length;i++){
+    final s=spans[i],last=i==spans.length-1;
+    final text=joinSpeech(spans,first,i);
+    final gap=last?0.0:spans[i+1].start-s.end;
+    if(last||gap>.32||RegExp(r'[؟?!.…]\s*$').hasMatch(s.text)||text.length>=42||s.end-spans[first].start>=3.0){
+      final start=_clamp(spans[first].start,0,duration);
+      final next=last?duration:_clamp(spans[i+1].start,start,duration);
+      final end=math.min(next,math.max(s.end,start+.7));
+      final cue=SpatialCue(text,start,end);
+      if(cue.valid(duration))out.add(cue);
+      first=i+1;
+    }
+  }
+  return out.take(300).toList();
+}

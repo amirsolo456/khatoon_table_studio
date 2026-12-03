@@ -16,3 +16,5 @@ key.properties
 /models/*.bin
 /models/*.gguf
 /models/*.part
+
+/models/*.onnx

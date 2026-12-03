@@ -38,9 +38,15 @@ public class MainActivity extends FlutterActivity {
   new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"ir.khatoon/table").setMethodCallHandler((call,result)->{
    try {
     switch(call.method){
-     case "bridgeInfo": result.success("0.4.9");break;
+     case "bridgeInfo": result.success("0.5.0");break;
      case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");previewPlayer.request(sound,volume.doubleValue(),result);break;}
      case "offlineModelDir": {File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");File dir=new File(storage,"models");if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cannot create model directory");result.success(dir.getAbsolutePath());break;}
+     case "sceneRelease": SceneVision.release();result.success(null);break;
+     case "sceneInspect": {String path=call.argument("path");Number seconds=call.argument("time");boolean analyze=Boolean.TRUE.equals(call.argument("analyze"));File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");File dir=new File(storage,"models");new Thread(()->{
+      try{java.util.Map<String,Object> data=SceneVision.inspect(path,seconds.doubleValue(),dir,analyze);runOnUiThread(()->result.success(data));}
+      catch(OutOfMemoryError e){runOnUiThread(()->result.error("VISION_MEMORY","حافظه کافی برای تحلیل این فریم وجود ندارد",null));}
+      catch(Exception|LinkageError e){runOnUiThread(()->result.error("VISION",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage(),null));}
+     }).start();break;}
      case "offlineAudio": {String path=call.argument("path");new Thread(()->{try{Uri uri=Uri.fromFile(new File(path));double offset=AiEngine.audioOffset(getApplicationContext(),uri);File file=AiEngine.audio(getApplicationContext(),uri);java.util.Map<String,Object> data=new java.util.HashMap<>();data.put("path",file.getAbsolutePath());data.put("offset",offset);runOnUiThread(()->result.success(data));}catch(Exception e){runOnUiThread(()->result.error("AUDIO",message(e),null));}}).start();break;}
      case "suggest": {String path=call.argument("path"),key=call.argument("key");Number dur=call.argument("duration");new Thread(()->{try{String json=AiEngine.suggest(getApplicationContext(),Uri.fromFile(new File(path)),key,dur.doubleValue()).toString();runOnUiThread(()->result.success(json));}catch(Exception e){runOnUiThread(()->result.error("AI",message(e),null));}}).start();break;}
      case "export": {if(pending!=null){result.error("BUSY","خروجی دیگری در حال اجرا است",null);break;}String path=call.argument("path"),json=call.argument("table");Number dur=call.argument("duration");startExport(path,TableModel.from(new JSONObject(json),dur.doubleValue()),result);break;}
@@ -53,11 +59,11 @@ public class MainActivity extends FlutterActivity {
  }
  private static String message(Exception e){return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
  private void startExport(String path,TableModel model,MethodChannel.Result result)throws Exception{
-  if(model.end<=model.start)throw new IOException("بازه زمانی نامعتبر است");
+  if(model.tableVisible&&model.end<=model.start)throw new IOException("بازه زمانی نامعتبر است");
   pending=result;temp=File.createTempFile("khatoon-", ".mp4",getCacheDir());temp.delete();getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   BitmapOverlay overlay=new BitmapOverlay(){Bitmap[] images;int index;double previous=-100;
    @Override public void configure(Size size){images=new Bitmap[]{Bitmap.createBitmap(size.getWidth(),size.getHeight(),Bitmap.Config.ARGB_8888),Bitmap.createBitmap(size.getWidth(),size.getHeight(),Bitmap.Config.ARGB_8888)};index=0;previous=-100;}
-   @Override public Bitmap getBitmap(long us){double t=us/1000000.0;if(previous<0||changed(previous,t,model)){index=1-index;Bitmap b=images[index];b.eraseColor(Color.TRANSPARENT);TablePainter.draw(new Canvas(b),model,t,b.getWidth(),b.getHeight(),false);previous=t;}return images[index];}
+   @Override public Bitmap getBitmap(long us){double t=us/1000000.0;if(previous<0||changed(previous,t,model)){index=1-index;Bitmap b=images[index];b.eraseColor(Color.TRANSPARENT);Canvas canvas=new Canvas(b);if(model.tableVisible)TablePainter.draw(canvas,model,t,b.getWidth(),b.getHeight(),false);model.spatial.draw(canvas,t,b.getWidth(),b.getHeight());previous=t;}return images[index];}
   };
   Effects effects=new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(ImmutableList.of(overlay))));
   EditedMediaItem item=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(new File(path)))).setEffects(effects).build();
@@ -76,6 +82,8 @@ public class MainActivity extends FlutterActivity {
  }
  static boolean revealChanged(double a,double b,TableModel.ClipWindow window){return window.changed(a,b);}
  static boolean changed(double a,double b,TableModel m){
+  if(m.spatial.changed(a,b))return true;
+  if(!m.tableVisible)return false;
   if(b<a||(a<m.start)!=(b<m.start)||(a>=m.end)!=(b>=m.end))return true;
   if(b<m.start||b>=m.end)return false;
   if(m.effectiveEntryDuration()>0&&a<m.start+m.effectiveEntryDuration()&&b>=m.start)return true;
