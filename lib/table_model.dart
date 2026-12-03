@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'persian_fonts.dart';
 
 double bounded(num value, double min, double max) => value.isFinite ? value.clamp(min, max).toDouble() : min;
 double number(dynamic v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
@@ -59,7 +60,7 @@ class TextShadowStyle {
 /// Independent lifetime and optional overrides for one text track.
 class TextClip {
   double? end, entryDuration, fontSize;
-  String? entryAnimation;
+  String? entryAnimation,fontFamily;
   TextShadowStyle? shadow;
   String exitAnimation='none';
   double exitDuration=.4;
@@ -67,6 +68,7 @@ class TextClip {
   bool? bold;
   void normalize(double duration){
     shadow?.normalize();
+    if(!validPersianFont(fontFamily))fontFamily=null;
     if(end!=null)end=bounded(end!,0,duration);
     if(entryAnimation!=null&&!tableAnimations.contains(entryAnimation)&&entryAnimation!='up')entryAnimation=null;
     if(!tableAnimations.contains(exitAnimation)&&exitAnimation!='up')exitAnimation='none';
@@ -85,9 +87,10 @@ class TextClip {
     fontSize=value['fontSize'] is num?number(value['fontSize'],40):null;
     color=value['color'] is num?number(value['color'],0xffffffff).toInt():null;
     bold=value['bold'] is bool?value['bold'] as bool:null;
+    fontFamily=value['fontFamily'] is String&&validPersianFont(value['fontFamily'] as String)?value['fontFamily'] as String:null;
     shadow=value['shadow'] is Map?TextShadowStyle.fromJson(value['shadow']):null;
   }
-  Map<String,dynamic> toJson()=>{'end':end,'entryAnimation':entryAnimation,'entryDuration':entryDuration,'exitAnimation':exitAnimation,'exitDuration':exitDuration,'fontSize':fontSize,'color':color,'bold':bold,'shadow':shadow?.toJson()};
+  Map<String,dynamic> toJson()=>{'end':end,'entryAnimation':entryAnimation,'entryDuration':entryDuration,'exitAnimation':exitAnimation,'exitDuration':exitDuration,'fontSize':fontSize,'color':color,'bold':bold,'fontFamily':fontFamily,'shadow':shadow?.toJson()};
 }
 class TrackId {
   final int row,col;
@@ -167,6 +170,7 @@ class TableDraft {
   }
   String headerAnimation = 'fade', headerSound = 'none';
   double headerAnimationDuration = .65, headerSoundVolume = .4;
+  String headerFontFamily=defaultPersianFont,cellFontFamily=defaultPersianFont;
   double headerFontSize = 48, cellFontSize = 40;
   int headerColor = 0xffffd66a, cellColor = 0xffffffff;
   bool headerBold = true, cellBold = true;
@@ -234,6 +238,7 @@ class TableDraft {
   String trackExit(TrackId id)=>id.isTable?tableExitAnimation:textClip(id).exitAnimation;
   double trackExitSeconds(TrackId id)=>id.isTable?tableExitDuration:textClip(id).exitDuration;
   ClipWindow window(TrackId id)=>ClipWindow(trackStart(id),trackEnd(id),trackEntry(id),trackEntrySeconds(id),trackExit(id),trackExitSeconds(id));
+  String trackFontFamily(TrackId id)=>id.isTable?headerFontFamily:textClip(id).fontFamily??(id.isHeader?headerFontFamily:cellFontFamily);
   double trackFont(TrackId id)=>textClip(id).fontSize??(id.isHeader?headerFontSize:cellFontSize);
   int trackColor(TrackId id)=>textClip(id).color??(id.isHeader?headerColor:cellColor);
   bool trackBold(TrackId id)=>textClip(id).bold??(id.isHeader?headerBold:cellBold);
@@ -297,6 +302,7 @@ class TableDraft {
     headerAnimationDuration = bounded(headerAnimationDuration,.1,2.5);
     headerSoundVolume = bounded(headerSoundVolume,0,1);
     headerShadow.normalize();cellShadow.normalize();
+    headerFontFamily=persianFont(headerFontFamily).id;cellFontFamily=persianFont(cellFontFamily).id;
     headerFontSize = bounded(headerFontSize,15,95);
     cellFontSize = bounded(cellFontSize,15,95);
     if (!textColors.contains(headerColor)) { headerColor = 0xffffd66a; }
@@ -339,6 +345,7 @@ class TableDraft {
     m.headerSound = j['headerSound']?.toString() ?? m.sound;
     m.headerAnimationDuration = number(j['headerAnimationDuration'],m.animationDuration);
     m.headerSoundVolume = number(j['headerSoundVolume'],m.soundVolume);
+    m.headerFontFamily=persianFont(j['headerFontFamily']?.toString()).id;m.cellFontFamily=persianFont(j['cellFontFamily']?.toString()).id;
     m.headerFontSize = number(j['headerFontSize'],48);
     m.cellFontSize = number(j['cellFontSize'],40);
     m.headerColor = number(j['headerColor'],0xffffd66a).toInt();
@@ -349,5 +356,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontFamily':headerFontFamily,'cellFontFamily':cellFontFamily,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }

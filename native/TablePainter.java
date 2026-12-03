@@ -21,7 +21,7 @@ final class TablePainter {
   Paint p=new Paint(3);p.setColor((design.background&0xffffff)|((int)Math.round(255*m.opacity)<<24));
   if(design.grid.equals("body"))c.drawRoundRect(body,radius,radius,p);
   else c.drawRoundRect(frame,radius,radius,p);
-  if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold,m.headerShadow);
+  if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold,m.headerShadow,m.headerFontFamily);
   for(int r=0;r<=n;r++)for(int col=0;col<cols;col++){
    float l=x+w-(col+1)*cellW,t=y+titleH+r*cellH;
    if(r==0&&!design.grid.equals("none")&&!design.grid.equals("body")){p.setColor((design.header&0xffffff)|((int)Math.round(180*m.opacity)<<24));p.setStyle(Paint.Style.FILL);c.drawRect(l,t,l+cellW,t+cellH,p);}
@@ -62,7 +62,7 @@ final class TablePainter {
   c.save();c.clipRect(x,y,x+w,y+h);
   textMotion(c,x,y,w,h,window.entryAnimation,entry);
   textMotion(c,x,y,w,h,window.exitAnimation,exit);
-  label(c,text,x,y,w,h,color,alpha,font,bold,shadow);c.restore();
+  label(c,text,x,y,w,h,color,alpha,font,bold,shadow,clip.fontFamily==null?(header?m.headerFontFamily:m.cellFontFamily):clip.fontFamily);c.restore();
  }
  static void textMotion(Canvas c,float x,float y,float w,float h,String animation,double progress){
   if(progress>=1||animation.equals("none"))return;
@@ -76,10 +76,10 @@ final class TablePainter {
    case "wipe":c.clipRect(x+w*remaining,y,x+w,y+h);break;
   }
  }
- static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha,double font,boolean bold,TableModel.ShadowStyle shadow){
+ static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha,double font,boolean bold,TableModel.ShadowStyle shadow,String family){
   if(s==null||s.isEmpty()||w<=0||h<=0)return;
   TextPaint p=new TextPaint(3);p.setColor(color);p.setAlpha(alpha);
-  p.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));
+  p.setTypeface(PersianFonts.get(family,bold));
   float size=(float)Math.max(1,h*font/100);int maxW=Math.max(1,(int)(w*.94f));StaticLayout layout=null;
   for(int i=0;i<24;i++){
    p.setTextSize(size);

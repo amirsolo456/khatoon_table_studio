@@ -1,7 +1,7 @@
 name: khatoon_table_studio
 description: Persian animated video table editor for Android.
 publish_to: none
-version: 0.4.2+14
+version: 0.4.3+15
 environment:
   sdk: '>=3.9.0 <4.0.0'
 dependencies:
@@ -18,3 +18,75 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/fonts/licenses/
+  fonts:
+    - family: vazirmatn
+      fonts:
+        - asset: assets/fonts/vazirmatn.ttf
+    - family: estedad
+      fonts:
+        - asset: assets/fonts/estedad.ttf
+    - family: sahel
+      fonts:
+        - asset: assets/fonts/sahel.ttf
+    - family: shabnam
+      fonts:
+        - asset: assets/fonts/shabnam.ttf
+          weight: 400
+        - asset: assets/fonts/shabnam-bold.ttf
+          weight: 700
+    - family: samim
+      fonts:
+        - asset: assets/fonts/samim.ttf
+          weight: 400
+        - asset: assets/fonts/samim-bold.ttf
+          weight: 700
+    - family: parastoo
+      fonts:
+        - asset: assets/fonts/parastoo.ttf
+          weight: 400
+        - asset: assets/fonts/parastoo-bold.ttf
+          weight: 700
+    - family: gandom
+      fonts:
+        - asset: assets/fonts/gandom.ttf
+    - family: tanha
+      fonts:
+        - asset: assets/fonts/tanha.ttf
+    - family: nahid
+      fonts:
+        - asset: assets/fonts/nahid.ttf
+    - family: lalezar
+      fonts:
+        - asset: assets/fonts/lalezar.ttf
+    - family: jomhuria
+      fonts:
+        - asset: assets/fonts/jomhuria.ttf
+    - family: markazitext
+      fonts:
+        - asset: assets/fonts/markazitext.ttf
+    - family: amiri
+      fonts:
+        - asset: assets/fonts/amiri.ttf
+          weight: 400
+        - asset: assets/fonts/amiri-bold.ttf
+          weight: 700
+    - family: notonaskharabic
+      fonts:
+        - asset: assets/fonts/notonaskharabic.ttf
+    - family: notosansarabic
+      fonts:
+        - asset: assets/fonts/notosansarabic.ttf
+    - family: notokufiarabic
+      fonts:
+        - asset: assets/fonts/notokufiarabic.ttf
+    - family: notonastaliqurdu
+      fonts:
+        - asset: assets/fonts/notonastaliqurdu.ttf
+    - family: reemkufi
+      fonts:
+        - asset: assets/fonts/reemkufi.ttf
+    - family: rakkas
+      fonts:
+        - asset: assets/fonts/rakkas.ttf

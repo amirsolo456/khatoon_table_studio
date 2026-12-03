@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show FontVariation;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'table_model.dart';
 import 'playback_clock.dart';
 import 'sound_preview.dart';
 import 'timeline.dart';
+import 'persian_fonts.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
@@ -24,6 +26,7 @@ List<Shadow> textShadows(TextShadowStyle style,double fontSize,{int alpha=255}) 
     blurRadius:style.blur*unit,
   )];
 }
+List<FontVariation>? persianWeight(String id,bool bold)=>persianFont(id).variable?[FontVariation('wght',bold?700:400)]:null;
 class StudioApp extends StatelessWidget {
   const StudioApp({super.key});
   @override Widget build(BuildContext context) => MaterialApp(debugShowCheckedModeBanner:false, title:'جدول‌ساز خاتون', locale:const Locale('fa'), supportedLocales:const [Locale('fa'),Locale('en')],localizationsDelegates:GlobalMaterialLocalizations.delegates,theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff087e83))),home:const Editor());
@@ -55,7 +58,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.2'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.3'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -180,8 +183,42 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       if(previewTouches.isEmpty){dragTable=false;editingGesture=false;}
     });
   }
+  Future<String?> fontGallery(String current,{bool allowInherit=false,String? sample}) async{
+    String search='';
+    final example=sample==null||sample.trim().isEmpty?'پرورش گوسفند؛ ۱۲۳۴۵۶۷۸۹۰':sample;
+    return showModalBottomSheet<String>(context:context,isScrollControlled:true,showDragHandle:true,builder:(ctx)=>SafeArea(
+      child:FractionallySizedBox(heightFactor:.82,child:StatefulBuilder(builder:(ctx,local){
+        final list=persianFonts.where((f)=>f.name.contains(search)||f.category.contains(search)||f.id.contains(search.toLowerCase())).toList();
+        return Column(children:[
+          Text('گالری فونت‌های فارسی • ${persianFonts.length} قلم',style:Theme.of(ctx).textTheme.titleLarge),
+          const Text('آفلاین؛ نمونه با فایل اصلی فونت'),
+          Padding(padding:const EdgeInsets.all(10),child:TextField(onChanged:(v)=>local(()=>search=v.trim()),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'جستجوی نام یا سبک فونت'))),
+          if(allowInherit)ListTile(leading:const Icon(Icons.layers_outlined),title:const Text('استفاده از فونت پیش‌فرض گروه'),onTap:()=>Navigator.pop(ctx,'inherit')),
+          Expanded(child:ListView.builder(itemCount:list.length,itemBuilder:(context,index){
+            final font=list[index];
+            return ListTile(selected:current==font.id,trailing:current==font.id?const Icon(Icons.check_circle):null,
+              title:Text(example,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(fontFamily:font.id,fontSize:23)),
+              subtitle:Text('${font.name} • ${font.category}'),
+              onTap:()=>Navigator.pop(ctx,font.id));
+          })),
+        ]);
+      })),
+    ));
+  }
+  Future<void> chooseTrackFont(TrackId id) async{
+    final m=draft;if(m==null||busy||id.isTable)return;
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    final value=await fontGallery(m.trackFontFamily(id),allowInherit:true,sample:m.trackText(id));
+    if(value!=null&&mounted&&draft==m&&m.tracks.contains(id))setState(()=>m.textClip(id).fontFamily=value=='inherit'?null:value);
+  }
+  Future<void> chooseGroupFont(TableDraft m,bool header) async{
+    final value=await fontGallery(header?m.headerFontFamily:m.cellFontFamily);
+    if(value!=null&&mounted&&draft==m)setState((){if(header){m.headerFontFamily=value;}else{m.cellFontFamily=value;}});
+  }
   Widget stylePanel(TableDraft m,bool header){
     final name=header?'سرستون‌ها':'محتوای سلول‌ها';
+    final family=header?m.headerFontFamily:m.cellFontFamily;
     final font=header?m.headerFontSize:m.cellFontSize;
     final color=header?m.headerColor:m.cellColor;
     final bold=header?m.headerBold:m.cellBold;
@@ -198,7 +235,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       childrenPadding:const EdgeInsets.fromLTRB(16,0,16,12),
       children:[
         Container(width:double.infinity,padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:const Color(0xff17363c),borderRadius:BorderRadius.circular(8)),
-          child:Text(header?'عنوان ستون':'متن نمونه سلول',textAlign:TextAlign.center,style:TextStyle(color:Color(color),fontSize:10+font*.35,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,10+font*.35)))),
+          child:Text(header?'عنوان ستون':'متن نمونه سلول',textAlign:TextAlign.center,style:TextStyle(color:Color(color),fontFamily:family,fontVariations:persianWeight(family,bold),fontSize:10+font*.35,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,10+font*.35)))),
+        OutlinedButton.icon(onPressed:busy?null:()=>chooseGroupFont(m,header),icon:const Icon(Icons.font_download_outlined),label:Text('فونت: ${persianFont(family).name}')),
         slider('اندازه فونت $name (٪ ارتفاع خانه)',font,15,95,(v){if(header){m.headerFontSize=v;}else{m.cellFontSize=v;}}),
         const Text('برای متن طولانی، اندازه به‌صورت خودکار تا حد جا شدن در خانه کم می‌شود.'),
         SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('فونت ضخیم'),value:bold,onChanged:busy?null:(v)=>setState((){if(header){m.headerBold=v;}else{m.cellBold=v;}})),
@@ -330,14 +368,16 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     if(!mounted||draft!=m)return;
     final clip=m.textClip(id);
     int color=m.trackColor(id);double font=m.trackFont(id);bool bold=m.trackBold(id);
+    String family=m.trackFontFamily(id);bool inheritFamily=clip.fontFamily==null;
     final shadow=TextShadowStyle.fromJson(m.trackShadow(id).toJson());
     final yes=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
       title:Text(colorOnly?'رنگ این متن':'استایل این متن'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         Container(width:double.infinity,padding:const EdgeInsets.all(12),color:const Color(0xff344957),child:Text(m.trackText(id).isEmpty?'نمونه متن':m.trackText(id),textAlign:TextAlign.center,
-          style:TextStyle(color:Color(color),fontSize:12+font*.28,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,12+font*.28)))),
+          style:TextStyle(color:Color(color),fontFamily:family,fontVariations:persianWeight(family,bold),fontSize:12+font*.28,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,12+font*.28)))),
         if(colorOnly)Wrap(spacing:6,children:[for(final v in textColors)ChoiceChip(label:CircleAvatar(radius:12,backgroundColor:Color(v)),selected:v==color,onSelected:(_)=>local(()=>color=v))]),
         if(!colorOnly)...[
+          OutlinedButton.icon(onPressed:()async{final selected=await fontGallery(family,allowInherit:true,sample:m.trackText(id));if(selected!=null&&ctx.mounted)local((){inheritFamily=selected=='inherit';family=inheritFamily?(id.isHeader?m.headerFontFamily:m.cellFontFamily):selected;});},icon:const Icon(Icons.font_download_outlined),label:Text('فونت: ${persianFont(family).name}')),
           Text('اندازه فونت: ${font.round()}٪'),Slider(min:15,max:95,value:font,onChanged:(v)=>local(()=>font=v)),
           SwitchListTile(value:bold,onChanged:(v)=>local(()=>bold=v),title:const Text('ضخیم (Bold)')),
           SwitchListTile(value:shadow.enabled,onChanged:(v)=>local(()=>shadow.enabled=v),title:const Text('سایه متن')),
@@ -355,7 +395,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         FilledButton(onPressed:()=>Navigator.pop(ctx,'apply'),child:const Text('اعمال'))],
     )));
     if(yes!=null&&mounted&&draft==m)setState((){
-      if(colorOnly){clip.color=yes=='reset'?null:color;}else{clip.fontSize=yes=='reset'?null:font;clip.bold=yes=='reset'?null:bold;clip.shadow=yes=='reset'?null:shadow;}
+      if(colorOnly){clip.color=yes=='reset'?null:color;}else{clip.fontSize=yes=='reset'?null:font;clip.bold=yes=='reset'?null:bold;clip.shadow=yes=='reset'?null:shadow;clip.fontFamily=yes=='reset'||inheritFamily?null:family;}
     });
   }
   Future<void> tableAppearance() async{
@@ -437,6 +477,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
           tool(Icons.edit,'ویرایش متن',()=>unawaited(editTrackText(id))),
           tool(Icons.palette_outlined,'رنگ متن',()=>unawaited(editTrackStyle(id,colorOnly:true))),
           tool(Icons.format_paint,'استایل متن',()=>unawaited(editTrackStyle(id,colorOnly:false))),
+          tool(Icons.font_download_outlined,'فونت فارسی',()=>unawaited(chooseTrackFont(id))),
           tool(Icons.volume_up,'صدای گروه',()=>unawaited(editGroupSound(id.isHeader))),
         ],
         tool(Icons.login,'ورود',()=>unawaited(editTrackEdge(id,true))),
@@ -641,7 +682,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return Scaffold(
-      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.2'),actions:[
+      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.3'),actions:[
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
       ]),
@@ -702,7 +743,7 @@ class OverlayPainter extends CustomPainter {
     canvas.save();canvas.clipRRect(rr);
     if(design.grid=='body')canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x,y+titleH+ch,w,h-titleH-ch),Radius.circular((w<h?w:h)*m.cornerRadius)),paint);
     else canvas.drawRRect(rr,paint);
-    if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),Color(m.headerColor),m.headerFontSize,m.headerBold,m.headerShadow);
+    if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),Color(m.headerColor),m.headerFontSize,m.headerBold,m.headerShadow,family:m.headerFontFamily);
     for(var r=0;r<=m.rows.length;r++){
       for(var c=0;c<m.headers.length;c++){
         final rect=Rect.fromLTWH(x+w-(c+1)*cw,y+titleH+r*ch,cw,ch);
@@ -748,7 +789,7 @@ class OverlayPainter extends CustomPainter {
     canvas.save();canvas.clipRect(r);
     applyTextMotion(canvas,r,window.entryAnimation,motion.entry);
     applyTextMotion(canvas,r,window.exitAnimation,motion.exit);
-    label(canvas,text,r,color.withAlpha(alpha),font,bold,m.trackShadow(id),alpha:alpha);canvas.restore();
+    label(canvas,text,r,color.withAlpha(alpha),font,bold,m.trackShadow(id),alpha:alpha,family:m.trackFontFamily(id));canvas.restore();
   }
   void applyTextMotion(Canvas canvas,Rect r,String animation,double progress){
     if(progress>=1||animation=='none')return;
@@ -762,12 +803,12 @@ class OverlayPainter extends CustomPainter {
       case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*progress,r.top,r.right,r.bottom));break;
     }
   }
-  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold,TextShadowStyle shadow,{int alpha=255}){
+  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold,TextShadowStyle shadow,{int alpha=255,String family=defaultPersianFont}){
     if(text.isEmpty||r.width<=0||r.height<=0)return;
     double size=(r.height*font/100).clamp(1.0,10000.0).toDouble();
     final tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');
     for(var i=0;i<24;i++){
-      tp.text=TextSpan(text:text,style:TextStyle(color:color,fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,size,alpha:alpha)));
+      tp.text=TextSpan(text:text,style:TextStyle(color:color,fontFamily:family,fontVariations:persianWeight(family,bold),fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,size,alpha:alpha)));
       tp.layout(maxWidth:r.width*.94);
       if((!tp.didExceedMaxLines&&tp.height<=r.height*.92)||i==23)break;
       size*=.88;
