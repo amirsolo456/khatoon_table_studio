@@ -17,6 +17,7 @@ final class SoundEffects {
  static boolean hasEvents(TableModel m){return !events(m).isEmpty();}
  static List<Double> events(TableModel m){
   TreeSet<Double> times=new TreeSet<>();
+  for(int c=0;c<m.headers.size();c++){double at=m.headerTimes.get(c);if(!m.headers.get(c).trim().isEmpty()&&at>=m.start&&at<=m.end)times.add(at);}
   for(ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell c:row)
    if(!c.text.trim().isEmpty()&&c.at>=m.start&&c.at<=m.end)times.add(c.at);
   ArrayList<Double> out=new ArrayList<>();

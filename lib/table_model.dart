@@ -4,9 +4,14 @@ double bounded(num value, double min, double max) => value.isFinite ? value.clam
 double number(dynamic v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
 class TableCellData {
   String text;
-  double at;
-  TableCellData([this.text = '', this.at = 0]);
-  Map<String, dynamic> toJson() => {'text': text, 'at': at};
+  double _at;
+  bool followsHeader;
+  TableCellData([this.text = '', double at = 0, this.followsHeader = false]) : _at = at;
+  double get at => _at;
+  set at(double value) { _at = value; followsHeader = false; }
+  void inherit(double value) { _at = value; followsHeader = true; }
+  void clampTime(double start, double end) { _at = bounded(_at, start, end); }
+  Map<String, dynamic> toJson() => {'text': text, 'at': at, 'followsHeader': followsHeader};
 }
 const revealAnimations = ['none','fade','zoom','up','right','wipe'];
 const revealSounds = ['none','pop','click','chime','whoosh'];
@@ -17,17 +22,34 @@ class TableDraft {
   bool needed = true;
   double start = 0, end, x = .05, y = .12, w = .9, h = .35, opacity = .82;
   final List<String> headers = [];
+  final List<double> headerTimes = [];
   final List<List<TableCellData>> rows = [];
   TableDraft(double duration, {int rowCount = 3, int columnCount = 3}) : end = duration { resize(rowCount, columnCount); }
   void resize(int rowCount, int columnCount) {
     final r = rowCount.clamp(1, 10).toInt(), c = columnCount.clamp(1, 5).toInt();
-    while (headers.length < c) { headers.add(''); }
-    if (headers.length > c) { headers.removeRange(c, headers.length); }
+    while (headers.length < c) { headers.add(''); headerTimes.add(start); }
+    if (headers.length > c) { headers.removeRange(c, headers.length); headerTimes.removeRange(c, headerTimes.length); }
     while (rows.length < r) { rows.add([]); }
     if (rows.length > r) { rows.removeRange(r, rows.length); }
     for (final row in rows) {
-      while (row.length < c) { row.add(TableCellData('', start)); }
+      while (row.length < c) { row.add(TableCellData('', headerTimes[row.length], true)); }
       if (row.length > c) { row.removeRange(c, row.length); }
+    }
+  }
+  void setHeaderTime(int column, double value) {
+    headerTimes[column] = bounded(value, start, end);
+    for (final row in rows) {
+      if (row[column].followsHeader) { row[column].inherit(headerTimes[column]); }
+    }
+  }
+  Iterable<double> get revealTimes sync* {
+    for (var c=0;c<headers.length;c++) {
+      if (headers[c].trim().isNotEmpty) { yield headerTimes[c]; }
+    }
+    for (final row in rows) {
+      for (final cell in row) {
+        if (cell.text.trim().isNotEmpty) { yield cell.at; }
+      }
     }
   }
   void normalize(double duration) {
@@ -40,7 +62,10 @@ class TableDraft {
     soundVolume = bounded(soundVolume, 0, 1);
     if (!revealAnimations.contains(animation)) { animation = 'fade'; }
     if (!revealSounds.contains(sound)) { sound = 'none'; }
-    for (final row in rows) { for (final cell in row) { cell.at = bounded(cell.at, start, end); } }
+    for (var c=0;c<headers.length;c++) {
+      setHeaderTime(c, headerTimes[c]);
+      for (final row in rows) { row[c].clampTime(start, end); }
+    }
   }
   factory TableDraft.fromJson(Map<String, dynamic> j, double duration) {
     final hs = j['headers'] is List ? j['headers'] as List : [];
@@ -49,10 +74,14 @@ class TableDraft {
     m.title = j['title']?.toString() ?? ''; m.reason = j['reason']?.toString() ?? ''; m.needed = j['needed'] != false;
     m.start = number(j['start'], 0); m.end = number(j['end'], duration);
     m.x = number(j['x'], .05); m.y = number(j['y'], .12); m.w = number(j['w'], .9); m.h = number(j['h'], .35); m.opacity = number(j['opacity'], .82);
-    for (var c=0; c<math.min(hs.length,m.headers.length); c++) { m.headers[c]=hs[c]?.toString()??''; }
+    final ht = j['headerTimes'] is List ? j['headerTimes'] as List : [];
+    for (var c=0; c<m.headers.length; c++) {
+      if (c<hs.length) { m.headers[c]=hs[c]?.toString()??''; }
+      m.headerTimes[c]=c<ht.length?number(ht[c],m.start):m.start;
+    }
     for (var r=0; r<math.min(rs.length,m.rows.length); r++) {
       final row=rs[r]; if (row is! List) { continue; }
-      for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { m.rows[r][c]=TableCellData(v['text']?.toString()??'',number(v['at'],m.start)); } }
+      for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { final follows=v['followsHeader']==true||v['at'] is! num; m.rows[r][c]=TableCellData(v['text']?.toString()??'',follows?m.headerTimes[c]:number(v['at'],m.headerTimes[c]),follows); } }
     }
     m.animation = j['animation']?.toString() ?? 'fade';
     m.sound = j['sound']?.toString() ?? 'none';
@@ -61,5 +90,5 @@ class TableDraft {
     m.soundVolume = number(j['soundVolume'], .4);
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headers':headers,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }
