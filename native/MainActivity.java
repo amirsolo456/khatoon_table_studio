@@ -36,7 +36,7 @@ public class MainActivity extends FlutterActivity {
   new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"ir.khatoon/table").setMethodCallHandler((call,result)->{
    try {
     switch(call.method){
-     case "bridgeInfo": result.success("0.3.8");break;
+     case "bridgeInfo": result.success("0.4.0");break;
      case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");previewPlayer.request(sound,volume.doubleValue(),result);break;}
      case "suggest": {String path=call.argument("path"),key=call.argument("key");Number dur=call.argument("duration");new Thread(()->{try{String json=AiEngine.suggest(getApplicationContext(),Uri.fromFile(new File(path)),key,dur.doubleValue()).toString();runOnUiThread(()->result.success(json));}catch(Exception e){runOnUiThread(()->result.error("AI",message(e),null));}}).start();break;}
      case "export": {if(pending!=null){result.error("BUSY","خروجی دیگری در حال اجرا است",null);break;}String path=call.argument("path"),json=call.argument("table");Number dur=call.argument("duration");startExport(path,TableModel.from(new JSONObject(json),dur.doubleValue()),result);break;}
@@ -70,14 +70,14 @@ public class MainActivity extends FlutterActivity {
    transformer.start(composition,temp.getAbsolutePath());
   }else transformer.start(item,temp.getAbsolutePath());
  }
- static boolean revealChanged(double a,double b,double at,String animation,double duration){return (a<at)!=(b<at)||(!animation.equals("none")&&b>=at&&a<at+duration);}
+ static boolean revealChanged(double a,double b,TableModel.ClipWindow window){return window.changed(a,b);}
  static boolean changed(double a,double b,TableModel m){
   if(b<a||(a<m.start)!=(b<m.start)||(a>=m.end)!=(b>=m.end))return true;
   if(b<m.start||b>=m.end)return false;
   if(m.effectiveEntryDuration()>0&&a<m.start+m.effectiveEntryDuration()&&b>=m.start)return true;
   if(m.effectiveExitDuration()>0&&b>=m.exitStart())return true;
-  for(int i=0;i<m.headers.size();i++)if(!m.headers.get(i).trim().isEmpty()&&revealChanged(a,b,m.headerTimes.get(i),m.headerAnimation,m.headerAnimationDuration))return true;
-  for(java.util.ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell cell:row)if(!cell.text.trim().isEmpty()&&revealChanged(a,b,cell.at,m.animation,m.animationDuration))return true;
+  for(int i=0;i<m.headers.size();i++)if(!m.headers.get(i).trim().isEmpty()&&revealChanged(a,b,m.window(m.headerTimes.get(i),m.headerClips.get(i),true)))return true;
+  for(java.util.ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell cell:row)if(!cell.text.trim().isEmpty()&&revealChanged(a,b,m.window(cell.at,cell.clip,false)))return true;
   return false;
  }
  private String saveGallery(File file)throws IOException{ContentValues v=new ContentValues();String name="Khatoon-"+System.currentTimeMillis()+".mp4";v.put(MediaStore.Video.Media.DISPLAY_NAME,name);v.put(MediaStore.Video.Media.MIME_TYPE,"video/mp4");v.put(MediaStore.Video.Media.RELATIVE_PATH,"Movies/Khatoon");v.put(MediaStore.Video.Media.IS_PENDING,1);Uri uri=getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,v);if(uri==null)throw new IOException("گالری در دسترس نیست");try{try(InputStream in=new FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("خطای ذخیره فایل");byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}v.clear();v.put(MediaStore.Video.Media.IS_PENDING,0);getContentResolver().update(uri,v,null,null);return "Movies/Khatoon/"+name;}catch(IOException|RuntimeException e){getContentResolver().delete(uri,null,null);throw e;}}

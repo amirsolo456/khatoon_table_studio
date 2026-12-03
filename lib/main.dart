@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 import 'table_model.dart';
 import 'playback_clock.dart';
 import 'sound_preview.dart';
+import 'timeline.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
@@ -32,6 +33,9 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   VideoPlayerController? player; String? path; TableDraft? draft;
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
+  int editorTab=0,shapeRevision=0;
+  bool timelineSeekRunning=false;
+  double? queuedTimelineSeek;
   final Map<int,Offset> previewTouches={};
   bool dragTable=false, seeking=false, editingGesture=false;
   double lastSoundTime=-1;
@@ -49,7 +53,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.3.8'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.0'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -233,8 +237,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     key:ValueKey('$label-$current'),initialValue:current,decoration:InputDecoration(labelText:label),
     items:labels.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),
     onChanged:busy?null:(v){if(v!=null)setState(()=>change(v));});
-  Widget preview(VideoPlayerController p,TableDraft m)=>Center(child:ConstrainedBox(
-    constraints:const BoxConstraints(maxHeight:430),
+  Widget preview(VideoPlayerController p,TableDraft m,{double maxHeight=430})=>Center(child:ConstrainedBox(
+    constraints:BoxConstraints(maxHeight:maxHeight),
     child:AspectRatio(aspectRatio:p.value.aspectRatio,child:LayoutBuilder(builder:(ctx,b)=>Listener(
       behavior:HitTestBehavior.opaque,
       onPointerDown:(e)=>beginPreview(e,m,b.biggest),
@@ -259,7 +263,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       candidate=VideoPlayerController.file(File(file.path),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true)); await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
       if(!mounted)return; final old=player;old?.removeListener(syncPlayback);if(clockRunning){frameTicker.stop();clockRunning=false;}resetClock(0);
-      setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);guide=true;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
+      setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);guide=true;editorTab=0;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
     } catch(e){message(error(e));} finally{await candidate?.dispose();if(mounted)setState(()=>busy=false);}
   }
   Future<String?> askKey() async {
@@ -280,40 +284,130 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     ticker=Timer.periodic(const Duration(milliseconds:500),(_)async{try{final p=await bridge.invokeMethod<int>('progress');if(mounted&&exporting&&p!=null&&p>=0)setState(()=>progress=p/100);}catch(_){} });
     try{final saved=await bridge.invokeMethod<String>('export',{'path':path,'duration':duration,'table':jsonEncode(draft!.toJson())});if(mounted){setState(()=>status='فیلم در گالری ذخیره شد');message(saved??'خروجی ذخیره شد');}}catch(e){if(mounted){setState(()=>status='خروجی تکمیل نشد');message(error(e));}}finally{ticker?.cancel();if(mounted)setState((){busy=false;exporting=false;});}
   }
-  Future<void> editCell(int r,int c) async {
-    final m=draft!;
-    final cell=r==0?null:m.rows[r-1][c];
-    String text=r==0?m.headers[c]:cell!.text;
-    final at=cell?.at??m.headerTimes[c];
-    bool inherit=cell?.followsHeader??false;
-    final timeController=TextEditingController(text:at.toStringAsFixed(2));
+  Future<void> editTrackText(TrackId id) async {
+    final m=draft;if(m==null||busy)return;
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    String text=m.trackText(id);
+    final clip=id.isTable?null:m.textClip(id);
+    bool custom=clip!=null&&(clip.fontSize!=null||clip.color!=null||clip.bold!=null);
+    double font=id.isTable?m.headerFontSize:m.trackFont(id);
+    int color=id.isTable?m.headerColor:m.trackColor(id);
+    bool bold=id.isTable?m.headerBold:m.trackBold(id);
     final ok=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
-      title:Text(r==0?'عنوان ستون ${c+1}':'سطر $r، ستون ${c+1}'),
+      title:Text(id.isTable?'عنوان کلی جدول':id.isHeader?'متن سرستون ${id.col+1}':'متن سطر ${id.row}، ستون ${id.col+1}'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        TextFormField(initialValue:text,maxLines:2,onChanged:(v)=>text=v,decoration:const InputDecoration(labelText:'متن')),
-        const SizedBox(height:12),
-        if(cell!=null)CheckboxListTile(
-          contentPadding:EdgeInsets.zero,value:inherit,
-          title:const Text('هم‌زمان با عنوان ستون'),
-          subtitle:Text('${m.headerTimes[c].toStringAsFixed(2)} ثانیه'),
-          onChanged:(v)=>local((){inherit=v??false;if(inherit)timeController.text=m.headerTimes[c].toStringAsFixed(2);}),
-        ),
-        TextFormField(controller:timeController,enabled:!inherit,keyboardType:const TextInputType.numberWithOptions(decimal:true),textDirection:TextDirection.ltr,decoration:const InputDecoration(labelText:'ثانیه نمایش')),
-        TextButton(onPressed:(){local((){inherit=false;timeController.text=time.toStringAsFixed(2);});},child:const Text('استفاده از زمان فعلی فیلم')),
-        if(r==0)const Text('سلول‌های وابسته به این ستون خودکار با عنوان هم‌زمان می‌شوند. زمان‌های دستی حفظ می‌شوند.'),
+        TextFormField(initialValue:text,maxLines:3,autofocus:true,onChanged:(v)=>text=v,decoration:const InputDecoration(labelText:'متن')),
+        if(!id.isTable)...[
+          SwitchListTile(contentPadding:EdgeInsets.zero,value:custom,onChanged:(v)=>local(()=>custom=v),title:const Text('استایل مستقل این متن')),
+          if(custom)...[
+            Text('اندازه فونت: ${font.round()}٪'),Slider(min:15,max:95,value:font,onChanged:(v)=>local(()=>font=v)),
+            SwitchListTile(contentPadding:EdgeInsets.zero,value:bold,onChanged:(v)=>local(()=>bold=v),title:const Text('فونت ضخیم')),
+            Wrap(spacing:4,children:[for(final v in textColors)ChoiceChip(label:CircleAvatar(radius:10,backgroundColor:Color(v)),selected:v==color,onSelected:(_)=>local(()=>color=v))]),
+          ],
+        ],
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ذخیره'))],
     )));
-    final raw=timeController.text;
-    // Allow the dialog transition to finish before disposing its controller.
-    Future<void>.delayed(const Duration(milliseconds:350),timeController.dispose);
-    if(ok==true&&mounted){
-      setState((){
-        final value=bounded(parseTime(raw)??at,m.start,duration);
-        if(r==0){m.headers[c]=text;m.setHeaderTime(c,value);}
-        else if(cell!=null){cell.text=text;if(inherit){cell.inherit(m.headerTimes[c]);}else{cell.at=value;}}
-      });
+    if(ok==true&&mounted&&draft==m)setState((){
+      if(id.isTable){m.title=text;}
+      else{
+        if(id.isHeader){m.headers[id.col]=text;}else{m.rows[id.row-1][id.col].text=text;}
+        final target=clip!;target.fontSize=custom?font:null;target.color=custom?color:null;target.bold=custom?bold:null;
+      }
+    });
+  }
+  Future<void> editTrackEdge(TrackId id,bool entry) async {
+    final m=draft;if(m==null||busy)return;
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    final clip=id.isTable?null:m.textClip(id);
+    final isCell=!id.isTable&&!id.isHeader;
+    final start=m.trackStart(id),end=m.trackEnd(id);
+    bool inheritTime=entry?isCell&&m.rows[id.row-1][id.col].followsHeader:clip!=null&&clip.end==null;
+    bool inheritAnim=entry&&clip!=null&&clip.entryAnimation==null;
+    String animation=entry?m.trackEntry(id):m.trackExit(id);
+    double seconds=entry?m.trackEntrySeconds(id):m.trackExitSeconds(id);
+    String raw=(entry?start:end).toStringAsFixed(3);
+    int fieldVersion=0;String? invalid;
+    final labels=<String,String>{
+      'none':entry?'بدون انیمیشن':'خروج فوری','fade':'محو تدریجی','zoom':'زوم نرم',
+      'bottom':entry?'ورود از پایین':'خروج به پایین','top':entry?'ورود از بالا':'خروج به بالا',
+      'right':entry?'ورود از راست':'خروج به راست','left':entry?'ورود از چپ':'خروج به چپ','wipe':entry?'باز شدن از راست':'بسته شدن به راست',
+    };
+    if(animation=='up')animation='bottom';
+    final ok=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
+      title:Text(entry?'تنظیم ورود':'تنظیم خروج'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        if((entry&&isCell)||(!entry&&!id.isTable))CheckboxListTile(contentPadding:EdgeInsets.zero,value:inheritTime,
+          title:Text(entry?'هم‌زمان با سرستون':'تا پایان جدول'),
+          onChanged:(v)=>local((){inheritTime=v??false;if(inheritTime){raw=(entry?m.headerTimes[id.col]:m.end).toStringAsFixed(3);fieldVersion++;}invalid=null;})),
+        TextFormField(key:ValueKey(fieldVersion),initialValue:raw,enabled:!inheritTime,textDirection:TextDirection.ltr,
+          keyboardType:const TextInputType.numberWithOptions(decimal:true),onChanged:(v)=>raw=v,
+          decoration:InputDecoration(labelText:entry?'شروع (ثانیه)':'ناپدید شدن کامل (ثانیه)',errorText:invalid)),
+        TextButton(onPressed:()=>local((){inheritTime=false;raw=time.toStringAsFixed(3);fieldVersion++;invalid=null;}),child:const Text('استفاده از زمان فعلی فیلم')),
+        if(entry&&!id.isTable)CheckboxListTile(contentPadding:EdgeInsets.zero,value:inheritAnim,onChanged:(v)=>local(()=>inheritAnim=v??false),title:const Text('انیمیشن پیش‌فرض گروه')),
+        DropdownButtonFormField<String>(key:ValueKey('edge-$animation'),initialValue:labels.containsKey(animation)?animation:'fade',
+          decoration:const InputDecoration(labelText:'نوع انیمیشن'),
+          items:labels.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),
+          onChanged:inheritAnim?null:(v){if(v!=null)local(()=>animation=v);}),
+        if(animation!='none'&&!inheritAnim)...[
+          Text('مدت انیمیشن: ${seconds.toStringAsFixed(2)} ثانیه'),
+          Slider(min:.1,max:2.5,value:seconds,onChanged:(v)=>local(()=>seconds=v)),
+        ],
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:(){
+        final v=parseTime(raw);
+        final lo=entry?(id.isTable?0.0:m.start):mathMin(duration,start+.05);
+        final hi=entry?(end-.05).clamp(lo,duration).toDouble():duration;
+        if(!inheritTime&&(v==null||!v.isFinite||v<lo||v>hi)){local(()=>invalid='زمان خارج از محدوده نوار است');return;}
+        Navigator.pop(ctx,true);
+      },child:const Text('ذخیره'))],
+    )));
+    if(ok==true&&mounted&&draft==m)setState((){
+      if(inheritTime){
+        if(entry&&isCell){m.rows[id.row-1][id.col].inherit(m.headerTimes[id.col]);}
+        else if(!entry&&clip!=null){clip.end=null;}
+      }else{m.setTrackBoundary(id,entry,parseTime(raw)!);}
+      if(id.isTable){
+        if(entry){m.tableEntryAnimation=animation;m.tableEntryDuration=seconds;}else{m.tableExitAnimation=animation;m.tableExitDuration=seconds;}
+      }else if(entry){
+        final target=clip!;target.entryAnimation=inheritAnim?null:animation;target.entryDuration=inheritAnim?null:seconds;
+      }else{final target=clip!;target.exitAnimation=animation;target.exitDuration=seconds;}
+    });
+  }
+  double mathMin(double a,double b)=>a<b?a:b;
+  void trimTrack(TrackId id,bool entry,double value){
+    final m=draft;if(m==null||busy)return;
+    setState(()=>m.setTrackBoundary(id,entry,value));
+  }
+  Future<void> timelineSeek(double value) async {
+    final p=player;if(p==null||busy)return;
+    queuedTimelineSeek=value;
+    if(timelineSeekRunning)return;
+    timelineSeekRunning=true;
+    seeking=true;syncPlayback();
+    if(guide)setState(()=>guide=false);
+    double target=value;
+    try{
+      if(p.value.isPlaying)await p.pause();
+      while(mounted&&p==player&&queuedTimelineSeek!=null){
+        target=queuedTimelineSeek!;queuedTimelineSeek=null;
+        frameTime.value=target;
+        await p.seekTo(Duration(microseconds:(target*1000000).round()));
+      }
+      if(mounted&&p==player)resetClock(target);
+    }catch(e){if(mounted)message(error(e));}
+    finally{timelineSeekRunning=false;queuedTimelineSeek=null;seeking=false;if(mounted)syncPlayback();}
+  }
+  Future<void> changeShape(int rows,int cols) async {
+    final m=draft;if(m==null||busy)return;
+    final deletes=rows<m.rows.length||cols<m.headers.length;
+    if(deletes){
+      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('کاهش اندازه جدول؟'),content:const Text('نوارها و متن‌های حذف‌شده از جدول پاک می‌شوند.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('حذف'))]));
+      if(yes!=true){if(mounted)setState(()=>shapeRevision++);return;}
     }
+    if(mounted&&draft==m)setState(()=>m.resize(rows,cols));
   }
   double? parseTime(String s){const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}return double.tryParse(s.replaceAll('٫','.').trim());}
   Future<void> editTableBoundary(TableDraft m,{required bool entry}) async {
@@ -365,22 +459,60 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     ]);
   }
   Widget slider(String label,double value,double min,double max,ValueChanged<double> onChange)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text('$label: ${value.toStringAsFixed(2)}'),Slider(value:bounded(value,min,max),min:min,max:max,onChanged:busy||max<=min?null:(v)=>setState(()=>onChange(v)))]);
-  Widget count(String name,int value,int max,ValueChanged<int> update)=>Expanded(child:DropdownButtonFormField<int>(key:ValueKey('$name-$value'),initialValue:value,decoration:InputDecoration(labelText:name),items:List.generate(max,(i)=>DropdownMenuItem(value:i+1,child:Text('${i+1}'))),onChanged:busy?null:(v){if(v!=null)setState(()=>update(v));}));
-  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.3.8'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
-      Row(children:[Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),const SizedBox(width:8),Expanded(child:OutlinedButton(onPressed:busy?null:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;});},child:const Text('جدول دستی جدید')))]),
-      const SizedBox(height:10),Text('پیش‌نمایش • یک انگشت: جابه‌جایی | دو انگشت: حرکت و تغییر اندازه',style:Theme.of(context).textTheme.titleSmall),
-      preview(p,m),
-      ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Row(children:[IconButton(onPressed:busy?null:()async{if(v.isPlaying){await p.pause();}else{setState(()=>guide=false);if(time>=duration-.03){await p.seekTo(Duration.zero);resetClock(0);}lastSoundTime=time-.001;await p.play();}},icon:Icon(v.isPlaying?Icons.pause:Icons.play_arrow)),Expanded(child:Slider(min:0,max:duration,value:bounded(v.position.inMilliseconds/1000,0,duration),onChangeStart:busy?null:(_){seeking=true;syncPlayback();},onChangeEnd:busy?null:(s)=>seekPreview(s,finish:true),onChanged:busy?null:(s)=>seekPreview(s,finish:false))),Text('${(v.position.inMilliseconds/1000).toStringAsFixed(1)} / ${duration.toStringAsFixed(1)}',textDirection:TextDirection.ltr) ])),
-      SwitchListTile(value:guide,onChanged:busy?null:(v)=>setState(()=>guide=v),title:const Text('راهنمای موقعیت (نمایش کادر و همه متن‌ها)')),
-      const Divider(),Text('ساختار جدول',style:Theme.of(context).textTheme.titleLarge),Row(children:[count('سطر داده',m.rows.length,10,(n)=>m.resize(n,m.headers.length)),const SizedBox(width:12),count('ستون',m.headers.length,5,(n)=>m.resize(m.rows.length,n))]),TextFormField(key:ObjectKey(m),initialValue:m.title,enabled:!busy,onChanged:(v)=>setState(()=>m.title=v),decoration:const InputDecoration(labelText:'عنوان کلی جدول (اختیاری)')),
-      slider('عرض نسبی',m.w,.15,1,(v){m.w=v;m.normalize(duration);}),slider('ارتفاع نسبی',m.h,.08,1,(v){m.h=v;m.normalize(duration);}),slider('شفافیت پس‌زمینه',m.opacity,.1,1,(v)=>m.opacity=v),
-      tableTimingPanel(m),
-      const Divider(),Text('ظاهر و افکت جدول',style:Theme.of(context).textTheme.titleLarge),
-      slider('گردی گوشه‌ها (صفر = تیز)',m.cornerRadius,0,.45,(v)=>m.cornerRadius=v),
-      stylePanel(m,true),
-      stylePanel(m,false),
-      const Divider(),Text('خانه‌ها و زمان نمایش',style:Theme.of(context).textTheme.titleLarge),const Text('برای زمان‌بندی عنوان یا سلول، روی آن بزنید. علامت ↳ یعنی زمان سلول تابع عنوان ستون است.'),SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columnSpacing:12,columns:List.generate(m.headers.length,(c)=>DataColumn(label:InkWell(onTap:busy?null:()=>editCell(0,c),child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(m.headers[c].isEmpty?'عنوان ${c+1}':m.headers[c]),Text('${m.headerTimes[c].toStringAsFixed(2)}s',style:Theme.of(context).textTheme.labelSmall,textDirection:TextDirection.ltr)])))),rows:List.generate(m.rows.length,(r)=>DataRow(cells:List.generate(m.headers.length,(c){final cell=m.rows[r][c];return DataCell(SizedBox(width:100,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Text(cell.text.isEmpty?'—':cell.text,maxLines:1,overflow:TextOverflow.ellipsis),Text('${cell.at.toStringAsFixed(2)}s ${cell.followsHeader?"↳":""}',style:Theme.of(context).textTheme.labelSmall,textDirection:TextDirection.ltr)])),onTap:busy?null:()=>editCell(r+1,c));}))))),const SizedBox(height:20),FilledButton.icon(onPressed:busy?null:export,icon:const Icon(Icons.save_alt),label:const Text('خروجی MP4 به گالری'))] )));}
+  Widget count(String name,int value,int max,ValueChanged<int> update)=>Expanded(child:DropdownButtonFormField<int>(key:ValueKey('$name-$value-$shapeRevision'),initialValue:value,decoration:InputDecoration(labelText:name),items:List.generate(max,(i)=>DropdownMenuItem(value:i+1,child:Text('${i+1}'))),onChanged:busy?null:(v){if(v!=null)update(v);}));
+  Widget playControls(VideoPlayerController p)=>ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Row(children:[IconButton(onPressed:busy?null:()async{if(v.isPlaying){await p.pause();}else{setState(()=>guide=false);if(time>=duration-.03){await p.seekTo(Duration.zero);resetClock(0);}lastSoundTime=time-.001;await p.play();}},icon:Icon(v.isPlaying?Icons.pause:Icons.play_arrow)),Expanded(child:Slider(min:0,max:duration,value:bounded(v.position.inMilliseconds/1000,0,duration),onChangeStart:busy?null:(_){seeking=true;syncPlayback();},onChangeEnd:busy?null:(s)=>seekPreview(s,finish:true),onChanged:busy?null:(s)=>seekPreview(s,finish:false))),Text('${(v.position.inMilliseconds/1000).toStringAsFixed(1)} / ${duration.toStringAsFixed(1)}',textDirection:TextDirection.ltr) ]));
+  Widget editorSettings(TableDraft m)=>ListView(physics:const ClampingScrollPhysics(),padding:const EdgeInsets.all(12),children:[
+    Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),
+    Row(children:[
+      Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),
+      const SizedBox(width:8),
+      Expanded(child:OutlinedButton(onPressed:busy?null:()async{
+        final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));
+        if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;editorTab=0;});
+      },child:const Text('جدول دستی جدید'))),
+    ]),
+    TextFormField(key:ObjectKey(m),initialValue:m.title,enabled:!busy,onChanged:(v)=>setState(()=>m.title=v),decoration:const InputDecoration(labelText:'عنوان کلی جدول')),
+    slider('عرض نسبی',m.w,.15,1,(v){m.w=v;m.normalize(duration);}),slider('ارتفاع نسبی',m.h,.08,1,(v){m.h=v;m.normalize(duration);}),
+    slider('شفافیت پس‌زمینه',m.opacity,.1,1,(v)=>m.opacity=v),slider('گردی گوشه‌ها',m.cornerRadius,0,.45,(v)=>m.cornerRadius=v),
+    tableTimingPanel(m),stylePanel(m,true),stylePanel(m,false),
+  ]);
+  @override Widget build(BuildContext context){
+    final p=player,m=draft;
+    return Scaffold(
+      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.0'),actions:[
+        if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
+        IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
+      ]),
+      body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),
+        FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),
+        if(busy)const CircularProgressIndicator(),
+      ])):LayoutBuilder(builder:(ctx,b)=>Column(children:[
+        if(busy)LinearProgressIndicator(value:exporting?progress:null),
+        if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
+        preview(p,m,maxHeight:(b.maxHeight*.38).clamp(65.0,340.0).toDouble()),
+        playControls(p),
+        Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+          const Text('راهنمای موقعیت',style:TextStyle(fontSize:12)),
+          Switch(value:guide,onChanged:busy?null:(v)=>setState(()=>guide=v)),
+          const SizedBox(width:8),
+          TextButton.icon(onPressed:busy?null:export,icon:const Icon(Icons.save_alt),label:const Text('خروجی MP4')),
+        ]),
+        Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:SegmentedButton<int>(
+          segments:const [ButtonSegment(value:0,label:Text('تایم‌لاین'),icon:Icon(Icons.view_timeline)),ButtonSegment(value:1,label:Text('تنظیمات'),icon:Icon(Icons.tune))],
+          selected:{editorTab},onSelectionChanged:busy?null:(v)=>setState(()=>editorTab=v.first),
+        )),
+        Expanded(child:editorTab==1?editorSettings(m):Padding(padding:const EdgeInsets.fromLTRB(8,3,8,6),child:Column(children:[
+          Row(children:[count('سطر',m.rows.length,10,(n)=>unawaited(changeShape(n,m.headers.length))),const SizedBox(width:8),count('ستون',m.headers.length,5,(n)=>unawaited(changeShape(m.rows.length,n)))]),
+          Expanded(child:TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
+            onText:editTrackText,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
+            onTrimStart:(){if(p.value.isPlaying)unawaited(p.pause().catchError((Object e){debugPrint('Pause: $e');}));})),
+        ]))),
+      ]))),
+    );
+  }
 }
+
 class OverlayPainter extends CustomPainter {
   final TableDraft m;final double initialTime;final bool guide;final ValueNotifier<double>? frameClock;
   OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock}):super(repaint:frameClock);
@@ -408,8 +540,7 @@ class OverlayPainter extends CustomPainter {
         final rect=Rect.fromLTWH(x+w-(c+1)*cw,y+titleH+r*ch,cw,ch);
         if(r==0)canvas.drawRect(rect,Paint()..color=Color.fromARGB((180*m.opacity).round(),36,83,89));
         canvas.drawRect(rect,Paint()..color=const Color(0xff659a9e)..style=PaintingStyle.stroke..strokeWidth=(s.width*.0014).clamp(.5,100).toDouble());
-        if(r==0){if(guide||t>=m.headerTimes[c])reveal(canvas,TableCellData(m.headers[c],m.headerTimes[c]),rect,header:true);}
-        else{final cell=m.rows[r-1][c];if(guide||t>=cell.at)reveal(canvas,cell,rect);}
+        reveal(canvas,TrackId(r,c),rect);
       }
     }
     canvas.restore();
@@ -436,22 +567,29 @@ class OverlayPainter extends CustomPainter {
       case 'wipe':canvas.clipRect(Rect.fromLTRB(frame.right-frame.width*progress,frame.top,frame.right,frame.bottom));break;
     }
   }
-  void reveal(Canvas canvas,TableCellData cell,Rect r,{bool header=false}){
-    final color=Color(header?m.headerColor:m.cellColor), font=header?m.headerFontSize:m.cellFontSize, bold=header?m.headerBold:m.cellBold;
-    final animation=header?m.headerAnimation:m.animation, seconds=header?m.headerAnimationDuration:m.animationDuration;
-    final p=guide||animation=='none'?1.0:bounded((t-cell.at)/seconds,0,1);
-    final ease=smoothProgress(p,1);
-    final shadow=header?m.headerShadow:m.cellShadow;
-    if(p>=1){label(canvas,cell.text,r,color,font,bold,shadow);return;}
+  void reveal(Canvas canvas,TrackId id,Rect r){
+    final text=m.trackText(id);if(text.isEmpty)return;
+    final window=m.window(id),motion=window.motionAt(t,guide:guide);
+    if(!motion.visible)return;
+    final color=Color(m.trackColor(id)),font=m.trackFont(id),bold=m.trackBold(id);
+    final alpha=(255*tableAlpha(window.entryAnimation,motion.entry)*tableAlpha(window.exitAnimation,motion.exit)).round();
+    if(alpha<=0)return;
     canvas.save();canvas.clipRect(r);
+    applyTextMotion(canvas,r,window.entryAnimation,motion.entry);
+    applyTextMotion(canvas,r,window.exitAnimation,motion.exit);
+    label(canvas,text,r,color.withAlpha(alpha),font,bold,id.isHeader?m.headerShadow:m.cellShadow,alpha:alpha);canvas.restore();
+  }
+  void applyTextMotion(Canvas canvas,Rect r,String animation,double progress){
+    if(progress>=1||animation=='none')return;
+    final remaining=1-progress;
     switch(animation){
-      case 'zoom': canvas.translate(r.center.dx,r.center.dy);canvas.scale(.65+.35*ease);canvas.translate(-r.center.dx,-r.center.dy);break;
-      case 'up':canvas.translate(0,remainingPixels(r.height,p,1));break;
-      case 'right':canvas.translate(remainingPixels(r.width,p,1),0);break;
-      case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*ease,r.top,r.right,r.bottom));break;
+      case 'zoom':canvas.translate(r.center.dx,r.center.dy);canvas.scale(.65+.35*progress);canvas.translate(-r.center.dx,-r.center.dy);break;
+      case 'up':case 'bottom':canvas.translate(0,r.height*remaining);break;
+      case 'top':canvas.translate(0,-r.height*remaining);break;
+      case 'right':canvas.translate(r.width*remaining,0);break;
+      case 'left':canvas.translate(-r.width*remaining,0);break;
+      case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*progress,r.top,r.right,r.bottom));break;
     }
-    final alpha=['wipe','up','right'].contains(animation)?255:(255*ease).round();
-    label(canvas,cell.text,r,color.withAlpha(alpha),font,bold,shadow,alpha:alpha);canvas.restore();
   }
   void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold,TextShadowStyle shadow,{int alpha=255}){
     if(text.isEmpty||r.width<=0||r.height<=0)return;

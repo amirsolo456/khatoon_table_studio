@@ -23,8 +23,8 @@ final class SoundEffects {
  }
  static List<Event> events(TableModel m){
   ArrayList<Event> raw=new ArrayList<>();
-  for(int c=0;c<m.headers.size();c++)if(!m.headers.get(c).trim().isEmpty())addEvent(raw,m,m.headerTimes.get(c),m.headerSound,m.headerSoundVolume);
-  for(ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell c:row)if(!c.text.trim().isEmpty())addEvent(raw,m,c.at,m.sound,m.soundVolume);
+  for(int c=0;c<m.headers.size();c++)if(!m.headers.get(c).trim().isEmpty()&&m.window(m.headerTimes.get(c),m.headerClips.get(c),true).visible(m.headerTimes.get(c)))addEvent(raw,m,m.headerTimes.get(c),m.headerSound,m.headerSoundVolume);
+  for(ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell c:row)if(!c.text.trim().isEmpty()&&m.window(c.at,c.clip,false).visible(c.at))addEvent(raw,m,c.at,m.sound,m.soundVolume);
   raw.sort(Comparator.comparingDouble(e->e.at));
   ArrayList<Event> out=new ArrayList<>();Map<String,Event> last=new HashMap<>();
   for(Event e:raw){Event previous=last.get(e.kind);if(previous!=null&&e.at-previous.at<.025){previous.volume=Math.max(previous.volume,e.volume);}else{out.add(e);last.put(e.kind,e);}}

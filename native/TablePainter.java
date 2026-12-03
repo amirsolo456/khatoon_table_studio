@@ -22,7 +22,7 @@ final class TablePainter {
    float l=x+w-(col+1)*cellW,t=y+titleH+r*cellH;
    p.setColor(r==0?Color.argb((int)(180*m.opacity),36,83,89):Color.TRANSPARENT);p.setStyle(Paint.Style.FILL);c.drawRect(l,t,l+cellW,t+cellH,p);
    p.setColor(GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,width*.0014f));c.drawRect(l,t,l+cellW,t+cellH,p);p.setStyle(Paint.Style.FILL);
-   if(r==0){double at=m.headerTimes.get(col);if(guide||time>=at)reveal(c,m,new TableModel.Cell(m.headers.get(col),at),time,l,t,cellW,cellH,guide,true);}else{TableModel.Cell cell=m.rows.get(r-1).get(col);if(guide||time>=cell.at)reveal(c,m,cell,time,l,t,cellW,cellH,guide,false);}
+   if(r==0){reveal(c,m,m.headers.get(col),m.headerTimes.get(col),m.headerClips.get(col),time,l,t,cellW,cellH,guide,true);}else{TableModel.Cell cell=m.rows.get(r-1).get(col);reveal(c,m,cell.text,cell.at,cell.clip,time,l,t,cellW,cellH,guide,false);}
   }
   c.restore();p.setColor(guide?GOLD:GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(guide?Math.max(2,width*.004f):Math.max(1,width*.0014f));c.drawRoundRect(frame,radius,radius,p);
   if(layer)c.restore();c.restore();
@@ -40,20 +40,33 @@ final class TablePainter {
    case "wipe":c.clipRect(frame.right-frame.width()*(float)progress,frame.top,frame.right,frame.bottom);break;
   }
  }
- static void reveal(Canvas c,TableModel m,TableModel.Cell cell,double time,float x,float y,float w,float h,boolean guide,boolean header){
-  int color=header?m.headerColor:m.cellColor;double font=header?m.headerFontSize:m.cellFontSize;boolean bold=header?m.headerBold:m.cellBold;
-  String animation=header?m.headerAnimation:m.animation;double seconds=header?m.headerAnimationDuration:m.animationDuration;
-  double p=guide||animation.equals("none")?1:TableModel.clamp((time-cell.at)/seconds,0,1);float e=(float)(p*p*(3-2*p));
+ static void reveal(Canvas c,TableModel m,String text,double at,TableModel.TextClip clip,double time,float x,float y,float w,float h,boolean guide,boolean header){
+  if(text.isEmpty())return;
+  TableModel.ClipWindow window=m.window(at,clip,header);
+  if(!guide&&!window.visible(time))return;
+  int color=clip.color==null?(header?m.headerColor:m.cellColor):clip.color;
+  double font=clip.fontSize==null?(header?m.headerFontSize:m.cellFontSize):clip.fontSize;
+  boolean bold=clip.bold==null?(header?m.headerBold:m.cellBold):clip.bold;
   TableModel.ShadowStyle shadow=header?m.headerShadow:m.cellShadow;
-  if(p>=1){label(c,cell.text,x,y,w,h,color,255,font,bold,shadow);return;}
+  double entry=guide?1:window.entry(time),exit=guide?1:window.exit(time);
+  int alpha=(int)Math.round(255*tableAlpha(window.entryAnimation,entry)*tableAlpha(window.exitAnimation,exit));
+  if(alpha<=0)return;
   c.save();c.clipRect(x,y,x+w,y+h);
+  textMotion(c,x,y,w,h,window.entryAnimation,entry);
+  textMotion(c,x,y,w,h,window.exitAnimation,exit);
+  label(c,text,x,y,w,h,color,alpha,font,bold,shadow);c.restore();
+ }
+ static void textMotion(Canvas c,float x,float y,float w,float h,String animation,double progress){
+  if(progress>=1||animation.equals("none"))return;
+  float e=(float)progress,remaining=1-e;
   switch(animation){
    case "zoom": c.scale(.65f+.35f*e,.65f+.35f*e,x+w/2,y+h/2);break;
-   case "up": c.translate(0,h*(1-e));break;
-   case "right": c.translate(w*(1-e),0);break;
-   case "wipe": c.clipRect(x+w*(1-e),y,x+w,y+h);break;
+   case "up":case "bottom":c.translate(0,h*remaining);break;
+   case "top":c.translate(0,-h*remaining);break;
+   case "right":c.translate(w*remaining,0);break;
+   case "left":c.translate(-w*remaining,0);break;
+   case "wipe":c.clipRect(x+w*remaining,y,x+w,y+h);break;
   }
-  label(c,cell.text,x,y,w,h,color,(animation.equals("wipe")||animation.equals("up")||animation.equals("right"))?255:Math.round(255*e),font,bold,shadow);c.restore();
  }
  static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha,double font,boolean bold,TableModel.ShadowStyle shadow){
   if(s==null||s.isEmpty()||w<=0||h<=0)return;

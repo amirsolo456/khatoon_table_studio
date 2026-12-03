@@ -4,6 +4,7 @@ double bounded(num value, double min, double max) => value.isFinite ? value.clam
 double number(dynamic v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
 class TableCellData {
   String text;
+  final TextClip clip=TextClip();
   double _at;
   bool followsHeader;
   TableCellData([this.text = '', double at = 0, this.followsHeader = false]) : _at = at;
@@ -11,7 +12,7 @@ class TableCellData {
   set at(double value) { _at = value; followsHeader = false; }
   void inherit(double value) { _at = value; followsHeader = true; }
   void clampTime(double start, double end) { _at = bounded(_at, start, end); }
-  Map<String, dynamic> toJson() => {'text': text, 'at': at, 'followsHeader': followsHeader};
+  Map<String, dynamic> toJson() => {'text': text, 'at': at, 'followsHeader': followsHeader,'clip':clip.toJson()};
 }
 const revealAnimations = ['none','fade','zoom','up','right','wipe'];
 const tableAnimations = ['none','fade','zoom','bottom','top','right','left','wipe'];
@@ -55,6 +56,61 @@ class TextShadowStyle {
   TextShadowStyle();
   Map<String,dynamic> toJson()=>{'enabled':enabled,'color':color,'opacity':opacity,'blur':blur,'dx':dx,'dy':dy};
 }
+/// Independent lifetime and optional overrides for one text track.
+class TextClip {
+  double? end, entryDuration, fontSize;
+  String? entryAnimation;
+  String exitAnimation='none';
+  double exitDuration=.4;
+  int? color;
+  bool? bold;
+  void normalize(double duration){
+    if(end!=null)end=bounded(end!,0,duration);
+    if(entryAnimation!=null&&!tableAnimations.contains(entryAnimation)&&entryAnimation!='up')entryAnimation=null;
+    if(!tableAnimations.contains(exitAnimation)&&exitAnimation!='up')exitAnimation='none';
+    if(entryDuration!=null)entryDuration=bounded(entryDuration!,.1,2.5);
+    exitDuration=bounded(exitDuration,.1,2.5);
+    if(fontSize!=null)fontSize=bounded(fontSize!,15,95);
+    if(color!=null&&!textColors.contains(color))color=null;
+  }
+  void read(dynamic value){
+    if(value is! Map)return;
+    end=value['end'] is num?number(value['end'],0):null;
+    entryAnimation=value['entryAnimation'] is String?value['entryAnimation'] as String:null;
+    entryDuration=value['entryDuration'] is num?number(value['entryDuration'],.65):null;
+    exitAnimation=value['exitAnimation']?.toString()??'none';
+    exitDuration=number(value['exitDuration'],.4);
+    fontSize=value['fontSize'] is num?number(value['fontSize'],40):null;
+    color=value['color'] is num?number(value['color'],0xffffffff).toInt():null;
+    bold=value['bold'] is bool?value['bold'] as bool:null;
+  }
+  Map<String,dynamic> toJson()=>{'end':end,'entryAnimation':entryAnimation,'entryDuration':entryDuration,'exitAnimation':exitAnimation,'exitDuration':exitDuration,'fontSize':fontSize,'color':color,'bold':bold};
+}
+class TrackId {
+  final int row,col;
+  const TrackId(this.row,this.col);
+  bool get isTable=>row<0;
+  bool get isHeader=>row==0;
+  @override bool operator ==(Object other)=>other is TrackId&&row==other.row&&col==other.col;
+  @override int get hashCode=>Object.hash(row,col);
+}
+class ClipWindow {
+  final double start,end,entryDuration,exitDuration;
+  final String entryAnimation,exitAnimation;
+  ClipWindow(this.start,this.end,this.entryAnimation,double entrySeconds,this.exitAnimation,double exitSeconds):
+    entryDuration=_effective(start,end,entryAnimation,entrySeconds,exitAnimation,exitSeconds,true),
+    exitDuration=_effective(start,end,entryAnimation,entrySeconds,exitAnimation,exitSeconds,false);
+  static double _effective(double start,double end,String a,double ad,String b,double bd,bool entry){
+    final x=a=='none'?0.0:ad,y=b=='none'?0.0:bd,total=x+y;
+    if(total<=0)return 0;
+    return (entry?x:y)*bounded((end-start)/total,0,1);
+  }
+  TableMotion motionAt(double time,{bool guide=false}){
+    if(guide)return const TableMotion(true,1,1);
+    if(time<start||time>=end)return const TableMotion(false,0,0);
+    return TableMotion(true,entryDuration<=0?1:easedUnit((time-start)/entryDuration),exitDuration<=0?1:easedUnit((end-time)/exitDuration));
+  }
+}
 class TableDraft {
   TextShadowStyle headerShadow=TextShadowStyle(), cellShadow=TextShadowStyle();
   String tableEntryAnimation='fade', tableExitAnimation='fade';
@@ -88,12 +144,13 @@ class TableDraft {
   double start = 0, end, x = .05, y = .12, w = .9, h = .35, opacity = .82;
   final List<String> headers = [];
   final List<double> headerTimes = [];
+  final List<TextClip> headerClips=[];
   final List<List<TableCellData>> rows = [];
   TableDraft(double duration, {int rowCount = 3, int columnCount = 3}) : timelineDuration=duration, end = duration { resize(rowCount, columnCount); }
   void resize(int rowCount, int columnCount) {
     final r = rowCount.clamp(1, 10).toInt(), c = columnCount.clamp(1, 5).toInt();
-    while (headers.length < c) { headers.add(''); headerTimes.add(start); }
-    if (headers.length > c) { headers.removeRange(c, headers.length); headerTimes.removeRange(c, headerTimes.length); }
+    while (headers.length < c) { headers.add(''); headerTimes.add(start); headerClips.add(TextClip()); }
+    if (headers.length > c) { headers.removeRange(c, headers.length); headerTimes.removeRange(c, headerTimes.length); headerClips.removeRange(c,headerClips.length); }
     while (rows.length < r) { rows.add([]); }
     if (rows.length > r) { rows.removeRange(r, rows.length); }
     for (final row in rows) {
@@ -130,16 +187,50 @@ class TableDraft {
       if (row[column].followsHeader) { row[column].inherit(headerTimes[column]); }
     }
   }
+  Iterable<TrackId> get tracks sync* {
+    yield const TrackId(-1,0);
+    for(var c=0;c<headers.length;c++)yield TrackId(0,c);
+    for(var r=1;r<=rows.length;r++)for(var c=0;c<headers.length;c++)yield TrackId(r,c);
+  }
+  TextClip textClip(TrackId id)=>id.isHeader?headerClips[id.col]:rows[id.row-1][id.col].clip;
+  String trackText(TrackId id)=>id.isTable?title:id.isHeader?headers[id.col]:rows[id.row-1][id.col].text;
+  double trackStart(TrackId id)=>id.isTable?start:id.isHeader?headerTimes[id.col]:rows[id.row-1][id.col].at;
+  double trackEnd(TrackId id)=>id.isTable?end:math.max(trackStart(id),textClip(id).end??end);
+  String trackEntry(TrackId id)=>id.isTable?tableEntryAnimation:textClip(id).entryAnimation??(id.isHeader?headerAnimation:animation);
+  double trackEntrySeconds(TrackId id)=>id.isTable?tableEntryDuration:textClip(id).entryDuration??(id.isHeader?headerAnimationDuration:animationDuration);
+  String trackExit(TrackId id)=>id.isTable?tableExitAnimation:textClip(id).exitAnimation;
+  double trackExitSeconds(TrackId id)=>id.isTable?tableExitDuration:textClip(id).exitDuration;
+  ClipWindow window(TrackId id)=>ClipWindow(trackStart(id),trackEnd(id),trackEntry(id),trackEntrySeconds(id),trackExit(id),trackExitSeconds(id));
+  double trackFont(TrackId id)=>textClip(id).fontSize??(id.isHeader?headerFontSize:cellFontSize);
+  int trackColor(TrackId id)=>textClip(id).color??(id.isHeader?headerColor:cellColor);
+  bool trackBold(TrackId id)=>textClip(id).bold??(id.isHeader?headerBold:cellBold);
+  bool trackAudible(TrackId id)=>trackText(id).trim().isNotEmpty&&trackStart(id)<math.min(trackEnd(id),end)&&trackStart(id)>=start;
+  /// Start trims disconnect a cell from its header; end trims disconnect
+  /// from the table end. A reset in the dialog restores inheritance.
+  void setTrackBoundary(TrackId id,bool entry,double value){
+    final minSpan=math.min(.05,timelineDuration);
+    if(entry){
+      final lo=id.isTable?0.0:start;
+      final hi=math.max(lo,trackEnd(id)-minSpan);
+      final v=bounded(value,lo,hi);
+      if(id.isTable){start=v;normalize(timelineDuration);}
+      else if(id.isHeader){setHeaderTime(id.col,v);}
+      else{rows[id.row-1][id.col].at=v;}
+    }else{
+      final lo=math.min(timelineDuration,trackStart(id)+minSpan);
+      final v=bounded(value,lo,timelineDuration);
+      if(id.isTable){end=v;normalize(timelineDuration);}
+      else{textClip(id).end=v;}
+    }
+  }
   Iterable<double> get headerRevealTimes sync* {
     for (var c=0;c<headers.length;c++) {
-      if (headers[c].trim().isNotEmpty) { yield headerTimes[c]; }
+      if (trackAudible(TrackId(0,c))) { yield headerTimes[c]; }
     }
   }
   Iterable<double> get cellRevealTimes sync* {
-    for (final row in rows) {
-      for (final cell in row) {
-        if (cell.text.trim().isNotEmpty) { yield cell.at; }
-      }
+    for(var r=0;r<rows.length;r++)for(var c=0;c<headers.length;c++){
+      if(trackAudible(TrackId(r+1,c)))yield rows[r][c].at;
     }
   }
   Iterable<double> get revealTimes sync* {
@@ -177,8 +268,8 @@ class TableDraft {
     if (!textColors.contains(headerColor)) { headerColor = 0xffffd66a; }
     if (!textColors.contains(cellColor)) { cellColor = 0xffffffff; }
     for (var c=0;c<headers.length;c++) {
-      setHeaderTime(c, headerTimes[c]);
-      for (final row in rows) { row[c].clampTime(start, duration); }
+      setHeaderTime(c, headerTimes[c]);headerClips[c].normalize(duration);
+      for (final row in rows) { row[c].clampTime(start, duration);row[c].clip.normalize(duration); }
     }
   }
   factory TableDraft.fromJson(Map<String, dynamic> j, double duration) {
@@ -189,13 +280,15 @@ class TableDraft {
     m.start = number(j['start'], 0); m.end = number(j['end'], duration);
     m.x = number(j['x'], .05); m.y = number(j['y'], .12); m.w = number(j['w'], .9); m.h = number(j['h'], .35); m.opacity = number(j['opacity'], .82);
     final ht = j['headerTimes'] is List ? j['headerTimes'] as List : [];
+    final hc = j['headerClips'] is List ? j['headerClips'] as List : [];
     for (var c=0; c<m.headers.length; c++) {
       if (c<hs.length) { m.headers[c]=hs[c]?.toString()??''; }
       m.headerTimes[c]=c<ht.length?number(ht[c],m.start):m.start;
+      if(c<hc.length)m.headerClips[c].read(hc[c]);
     }
     for (var r=0; r<math.min(rs.length,m.rows.length); r++) {
       final row=rs[r]; if (row is! List) { continue; }
-      for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { final follows=v['followsHeader']==true||v['at'] is! num; m.rows[r][c]=TableCellData(v['text']?.toString()??'',follows?m.headerTimes[c]:number(v['at'],m.headerTimes[c]),follows); } }
+      for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { final follows=v['followsHeader']==true||v['at'] is! num; m.rows[r][c]=TableCellData(v['text']?.toString()??'',follows?m.headerTimes[c]:number(v['at'],m.headerTimes[c]),follows);m.rows[r][c].clip.read(v['clip']); } }
     }
     m.tableEntryAnimation=j['tableEntryAnimation']?.toString()??'fade';
     m.tableExitAnimation=j['tableExitAnimation']?.toString()??'fade';
@@ -220,5 +313,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }
