@@ -85,31 +85,7 @@ class _TrackTimelineState extends State<TrackTimeline>{
   void seek(double x)=>widget.onSeek(bounded((x-pad)/scale,0,widget.model.timelineDuration));
   @override Widget build(BuildContext context){
     final tracks=widget.model.tracks.toList(),duration=widget.model.timelineDuration;
-    return LayoutBuilder(builder:(context,outer){
-    final currentScale=math.max(zoom,(math.max(1.0,outer.maxWidth-76)-2*pad)/math.max(.001,duration));
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(children:[
-        const Expanded(child:Text('تایم‌لاین',style:TextStyle(fontWeight:FontWeight.bold))),
-        IconButton(tooltip:'دنبال کردن نشانگر پخش',onPressed:()=>setState(()=>follow=!follow),
-          icon:Icon(follow?Icons.my_location:Icons.location_searching)),
-        IconButton(tooltip:widget.snapEnabled?'خاموش کردن اسنپ':'روشن کردن اسنپ',
-          onPressed:widget.disabled||trimming?null:()=>widget.onSnapChanged(!widget.snapEnabled),
-          icon:Icon(widget.snapEnabled?Icons.gps_fixed:Icons.gps_not_fixed,color:widget.snapEnabled?Theme.of(context).colorScheme.primary:null)),
-        IconButton(tooltip:'کوچک‌نمایی زمان',onPressed:zoom<=TimelineScale.minZoom||trimming?null:()=>changeZoom(zoom/1.8),icon:const Icon(Icons.remove)),
-        IconButton(tooltip:'بزرگ‌نمایی زمان',onPressed:zoom>=TimelineScale.maxZoom||trimming?null:()=>changeZoom(zoom*1.8),icon:const Icon(Icons.add)),
-      ]),
-      Row(children:[
-        Expanded(child:Text(snapGuide==null?(widget.snapEnabled?'Snap روشن • واحد خط‌کش: ${TimelineScale.label(TimelineScale(currentScale).step)}':'Snap خاموش • تنظیم آزاد'):'${snapGuide!.label} • ${TimelineScale.time(snapGuide!.time)}',style:const TextStyle(fontSize:11,fontWeight:FontWeight.w500))),
-        PopupMenuButton<double>(tooltip:'دقت خط‌کش',enabled:!trimming&&!widget.disabled,onSelected:(step)=>changeZoom(16/step),
-          itemBuilder:(_)=>const [
-            PopupMenuItem(value:1.0,child:Text('۱ ثانیه')),
-            PopupMenuItem(value:.1,child:Text('۱۰۰ میلی‌ثانیه')),
-            PopupMenuItem(value:.01,child:Text('۱۰ میلی‌ثانیه')),
-            PopupMenuItem(value:.001,child:Text('۱ میلی‌ثانیه')),
-          ],child:const Padding(padding:EdgeInsets.symmetric(horizontal:8,vertical:5),child:Text('دقت ▾',style:TextStyle(fontSize:11)))),
-      ]),
-      const Text('یک لمس: ابزارها • دو لمس: طرح یا متن • نگه‌داشتن لبه: تغییر زمان',style:TextStyle(fontSize:11)),
-      const SizedBox(height:5),
       Expanded(child:ClipRRect(borderRadius:BorderRadius.circular(9),child:ColoredBox(color:const Color(0xff171c24),
         child:Directionality(textDirection:TextDirection.ltr,child:LayoutBuilder(builder:(context,b){
           const labelWidth=76.0;
@@ -118,7 +94,31 @@ class _TrackTimelineState extends State<TrackTimeline>{
           final width=duration*scale+2*pad;
           return Row(children:[
             SizedBox(width:labelWidth,child:Column(children:[
-              const SizedBox(height:rulerH,child:Center(child:Text('لایه‌ها',style:TextStyle(color:Colors.white70,fontSize:11)))),
+              SizedBox(height:rulerH,child:PopupMenuButton<String>(
+                tooltip:'ابزار تایم‌لاین: اسنپ، زوم و دقت',enabled:!trimming&&!widget.disabled,
+                onSelected:(v){
+                  if(v=='snap'){widget.onSnapChanged(!widget.snapEnabled);}
+                  else if(v=='follow'){setState(()=>follow=!follow);}
+                  else if(v=='plus'){changeZoom(zoom*1.8);}
+                  else if(v=='minus'){changeZoom(zoom/1.8);}
+                  else if(v=='help'){showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('راهنمای تایم‌لاین'),content:const Text('یک لمس وسط نوار: ابزار عنصر. دو لمس: ویرایش یا طرح. لمس لبه: انیمیشن. نگه داشتن و کشیدن لبه: تغییر زمان. خط‌کش: جابه‌جایی زمان پخش.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('بستن'))]));}
+                  else{final step=double.tryParse(v);if(step!=null)changeZoom(16/step);}
+                },itemBuilder:(_)=>[
+                  PopupMenuItem(enabled:false,child:Text('دقت: ${TimelineScale.label(TimelineScale(scale).step)}')),
+                  PopupMenuItem(value:'snap',child:Text(widget.snapEnabled?'خاموش کردن Snap':'روشن کردن Snap')),
+                  PopupMenuItem(value:'follow',child:Text(follow?'توقف دنبال کردن پخش':'دنبال کردن پخش')),
+                  const PopupMenuItem(value:'plus',child:Text('بزرگ‌نمایی +')),
+                  const PopupMenuItem(value:'minus',child:Text('کوچک‌نمایی −')),
+                  const PopupMenuDivider(),
+                  const PopupMenuItem(value:'1',child:Text('دقت ۱ ثانیه')),
+                  const PopupMenuItem(value:'.1',child:Text('دقت ۱۰۰ میلی‌ثانیه')),
+                  const PopupMenuItem(value:'.01',child:Text('دقت ۱۰ میلی‌ثانیه')),
+                  const PopupMenuItem(value:'.001',child:Text('دقت ۱ میلی‌ثانیه')),
+                  const PopupMenuItem(value:'help',child:Text('راهنمای لمس نوارها')),
+                ],child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+                  Icon(Icons.tune,color:widget.snapEnabled?const Color(0xfff9d65c):Colors.white70,size:16),
+                  const SizedBox(width:3),const Text('زمان',style:TextStyle(color:Colors.white70,fontSize:10)),
+                ]))),
               const SizedBox(height:videoH,child:Center(child:Text('فیلم',style:TextStyle(color:Colors.white70,fontSize:11)))),
               Expanded(child:ClipRect(child:AnimatedBuilder(animation:vertical,builder:(context,_){
                 final offset=vertical.hasClients?vertical.offset:0.0;
@@ -156,6 +156,7 @@ class _TrackTimelineState extends State<TrackTimeline>{
                   ]),
                   if(snapGuide!=null&&widget.snapEnabled)Positioned(left:pad+snapGuide!.time*scale-1,top:0,bottom:0,width:2,
                     child:const IgnorePointer(child:ColoredBox(color:Color(0xfff9d65c)))),
+                  if(snapGuide!=null)Positioned(left:pad+snapGuide!.time*scale+3,top:2,child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(color:const Color(0xff171c24),borderRadius:BorderRadius.circular(3)),child:Padding(padding:const EdgeInsets.all(3),child:Text(TimelineScale.time(snapGuide!.time),style:const TextStyle(color:Color(0xfff9d65c),fontSize:10)))))),
                   ValueListenableBuilder<double>(valueListenable:widget.clock,builder:(context,t,_)=>
                     Positioned(left:pad+bounded(t,0,duration)*scale-1,top:0,bottom:0,width:2,
                       child:const IgnorePointer(child:ColoredBox(color:Color(0xfffd6767))))),
@@ -165,7 +166,7 @@ class _TrackTimelineState extends State<TrackTimeline>{
           ]);
         }))),
       )),
-    ]);});
+    ]);
   }
 }
 class _Lane extends StatefulWidget{
