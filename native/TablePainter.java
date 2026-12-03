@@ -10,7 +10,7 @@ final class TablePainter {
   double alpha=tableAlpha(m.tableEntryAnimation,entry)*tableAlpha(m.tableExitAnimation,exit);if(alpha<=0)return;
   float x=m.x*width,y=m.y*height,w=m.w*width,h=m.h*height;
   TableModel.Design design=m.design();
-  int cols=m.headers.size(), n=m.rows.size();float titleH=m.title.isEmpty()||!design.showTitle?0:h/(n+2), cellH=(h-titleH)/(n+1), cellW=w/cols;
+  int cols=m.headers.size(), n=m.rows.size();float titleH=m.title.isEmpty()||!m.showTitle()?0:h/(n+2), cellH=(h-titleH)/(n+1), cellW=w/cols;
   float radius=(float)(Math.min(w,h)*m.cornerRadius);RectF frame=new RectF(x,y,x+w,y+h);Path clip=new Path();clip.addRoundRect(frame,radius,radius,Path.Direction.CW);
   c.save();c.clipRect(0,0,width,height);
   applyTableMotion(c,width,height,frame,m.tableEntryAnimation,entry);
@@ -20,7 +20,7 @@ final class TablePainter {
   RectF body=new RectF(x,y+titleH+cellH,x+w,y+h);
   Paint p=new Paint(3);p.setColor((design.background&0xffffff)|((int)Math.round(255*m.opacity)<<24));
   if(design.grid.equals("body"))c.drawRoundRect(body,radius,radius,p);
-  else if(!design.grid.equals("none"))c.drawRoundRect(frame,radius,radius,p);
+  else c.drawRoundRect(frame,radius,radius,p);
   if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold,m.headerShadow);
   for(int r=0;r<=n;r++)for(int col=0;col<cols;col++){
    float l=x+w-(col+1)*cellW,t=y+titleH+r*cellH;

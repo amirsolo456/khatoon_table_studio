@@ -129,15 +129,20 @@ const tableDesigns=[
  TableDesign('light','روشن و ساده',0xfff5f6f7,0xffdce7eb,0xff9aaab0,0xff000000,0xff000000,0.95,0.05,'full',false),
  TableDesign('gold','مشکی و طلایی',0xff171717,0xff3d3223,0xffd5aa57,0xffffd66a,0xffffffff,0.92,0.08,'full',true),
  TableDesign('glass','شیشه‌ای',0xff142332,0xff314c60,0xffc7e9f4,0xffffffff,0xffffffff,0.36,0.13,'outline',false),
- TableDesign('text','فقط متن',0xff000000,0xff000000,0xff000000,0xffffd66a,0xffffffff,0.1,0,'none',false),
+ TableDesign('text','فقط متن',0xff000000,0xff000000,0xff000000,0xffffd66a,0xffffffff,0.0,0,'none',false),
 ];
 TableDesign designById(String id)=>tableDesigns.firstWhere((d)=>d.id==id,orElse:()=>tableDesigns.first);
 class TableDraft {
  String designId='classic';
+ bool? showTitleOverride;
+ bool get showTitle=>showTitleOverride??design.showTitle;
+ double get transparency=>1-opacity;
+ set transparency(double value){opacity=1-bounded(value,0,1);}
+ void resetGeometry(){x=.05;y=.12;w=.9;h=.35;}
  TableDesign get design=>designById(designId);
  void applyDesign(String id){
   final p=designById(id);
-  designId=p.id;opacity=p.opacity;cornerRadius=p.radius;headerColor=p.headerText;cellColor=p.cellText;
+  designId=p.id;showTitleOverride=null;opacity=p.opacity;cornerRadius=p.radius;headerColor=p.headerText;cellColor=p.cellText;
  }
  TextShadowStyle trackShadow(TrackId id)=>textClip(id).shadow??(id.isHeader?headerShadow:cellShadow);
   TextShadowStyle headerShadow=TextShadowStyle(), cellShadow=TextShadowStyle();
@@ -281,7 +286,7 @@ class TableDraft {
     w = bounded(w, .15, 1); h = bounded(h, .08, 1);
     x = bounded(x, 0, 1-w); y = bounded(y, 0, 1-h);
     designId=design.id;
-    opacity = bounded(opacity, .1, 1);
+    opacity = bounded(opacity, 0, 1);
     animationDuration = bounded(animationDuration, .1, 2.5);
     cornerRadius = bounded(cornerRadius, 0, .45);
     soundVolume = bounded(soundVolume, 0, 1);
@@ -306,6 +311,7 @@ class TableDraft {
     final rs = j['rows'] is List ? j['rows'] as List : [];
     final m = TableDraft(duration, rowCount: math.max(1, rs.length), columnCount: math.max(1, hs.length));
     m.designId=designById(j['designId']?.toString()??'classic').id;
+    m.showTitleOverride=j['showTitleOverride'] is bool?j['showTitleOverride'] as bool:null;
     m.title = j['title']?.toString() ?? ''; m.reason = j['reason']?.toString() ?? ''; m.needed = j['needed'] != false;
     m.start = number(j['start'], 0); m.end = number(j['end'], duration);
     m.x = number(j['x'], .05); m.y = number(j['y'], .12); m.w = number(j['w'], .9); m.h = number(j['h'], .35); m.opacity = number(j['opacity'], .82);
@@ -343,5 +349,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }
