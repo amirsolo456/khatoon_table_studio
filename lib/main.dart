@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 import 'table_model.dart';
 import 'playback_clock.dart';
+import 'sound_preview.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
@@ -26,6 +27,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   bool dragTable=false, seeking=false, editingGesture=false;
   double lastSoundTime=-1;
   final frameTime=ValueNotifier<double>(0);
+  final soundPreview=SoundPreview();
+  String nativeStatus='در حال بررسی بخش اندروید…';
   final playbackClock=PlaybackClock();
   final monotonic=Stopwatch()..start();
   late final Ticker frameTicker;
@@ -37,8 +40,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(version!='0.3.3'&&mounted)message('نسخه بخش اندروید قدیمی است؛ setup.ps1 و Build مجدد لازم است.');
-    } catch(e) {if(mounted)message('اتصال بخش اندروید برقرار نیست؛ setup.ps1 و Build مجدد لازم است.');}
+      if(mounted)setState(()=>nativeStatus=version=='0.3.3'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+    } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
     clockEpoch++;positionRequest=false;lastPoll=-1;
@@ -86,7 +89,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     if(m.soundVolume<=0){if(manual)message('بلندی افکت صدا صفر است.');return;}
     try{
       if(manual&&player?.value.isPlaying==true)await player!.pause();
-      await bridge.invokeMethod('previewSound',{'sound':m.sound,'volume':m.soundVolume}).timeout(const Duration(seconds:5));
+      await soundPreview.play(m.sound,m.soundVolume);
     }catch(e){debugPrint('Sound preview: '+error(e));if(manual)message('خطای پخش افکت: '+error(e));}
   }
   void soundTick(){
@@ -174,13 +177,13 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   ));
   double get duration => (player?.value.duration.inMilliseconds??0)/1000;
   double get time => frameTime.value;
-  @override void dispose(){clockEpoch++;clockRunning=false;frameTicker.dispose();ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
+  @override void dispose(){clockEpoch++;clockRunning=false;frameTicker.dispose();unawaited(soundPreview.dispose());ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
   void message(String s){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
   String error(Object e)=>e is PlatformException ? (e.message??e.code):e.toString();
   Future<void> importVideo() async {
     setState(()=>busy=true); VideoPlayerController? candidate;
     try { final file=await ImagePicker().pickVideo(source:ImageSource.gallery); if(file==null)return;
-      candidate=VideoPlayerController.file(File(file.path)); await candidate.initialize();
+      candidate=VideoPlayerController.file(File(file.path),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true)); await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
       if(!mounted)return; final old=player;old?.removeListener(syncPlayback);if(clockRunning){frameTicker.stop();clockRunning=false;}resetClock(0);
       setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);guide=true;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
@@ -242,7 +245,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   double? parseTime(String s){const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}return double.tryParse(s.replaceAll('٫','.').trim());}
   Widget slider(String label,double value,double min,double max,ValueChanged<double> onChange)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text('$label: ${value.toStringAsFixed(2)}'),Slider(value:bounded(value,min,max),min:min,max:max,onChanged:busy||max<=min?null:(v)=>setState(()=>onChange(v)))]);
   Widget count(String name,int value,int max,ValueChanged<int> update)=>Expanded(child:DropdownButtonFormField<int>(key:ValueKey('$name-$value'),initialValue:value,decoration:InputDecoration(labelText:name),items:List.generate(max,(i)=>DropdownMenuItem(value:i+1,child:Text('${i+1}'))),onChanged:busy?null:(v){if(v!=null)setState(()=>update(v));}));
-  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
+  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.3.5'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
       Row(children:[Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),const SizedBox(width:8),Expanded(child:OutlinedButton(onPressed:busy?null:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;});},child:const Text('جدول دستی جدید')))]),
       const SizedBox(height:10),Text('پیش‌نمایش • یک انگشت: جابه‌جایی | دو انگشت: حرکت و تغییر اندازه',style:Theme.of(context).textTheme.titleSmall),
       preview(p,m),
