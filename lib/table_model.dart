@@ -36,6 +36,29 @@ class TableDraft {
       if (row.length > c) { row.removeRange(c, row.length); }
     }
   }
+  /// Translate and uniformly scale the table about a moving touch focal point.
+  /// Focal coordinates are fractions of the video; scale is measured in screen
+  /// pixels so portrait and landscape previews behave identically.
+  void transformGeometry({
+    required double oldFocusX, required double oldFocusY,
+    required double newFocusX, required double newFocusY,
+    required double scale,
+  }) {
+    if (!scale.isFinite || scale <= 0 ||
+        !oldFocusX.isFinite || !oldFocusY.isFinite ||
+        !newFocusX.isFinite || !newFocusY.isFinite) { return; }
+    final minScale = math.max(.15 / w, .08 / h);
+    final maxScale = math.min(1 / w, 1 / h);
+    final factor = bounded(scale, math.min(minScale, maxScale), maxScale);
+    final newW = bounded(w * factor, .15, 1);
+    final newH = bounded(h * factor, .08, 1);
+    // Keep the content beneath the fingers fixed relative to their midpoint.
+    final newX = newFocusX + (x - oldFocusX) * (newW / w);
+    final newY = newFocusY + (y - oldFocusY) * (newH / h);
+    w = newW; h = newH;
+    x = bounded(newX, 0, 1 - w);
+    y = bounded(newY, 0, 1 - h);
+  }
   void setHeaderTime(int column, double value) {
     headerTimes[column] = bounded(value, start, end);
     for (final row in rows) {

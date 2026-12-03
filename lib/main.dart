@@ -22,8 +22,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   VideoPlayerController? player; String? path; TableDraft? draft;
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
-  int? previewPointer;
-  bool dragTable=false, seeking=false;
+  final Map<int,Offset> previewTouches={};
+  bool dragTable=false, seeking=false, editingGesture=false;
   double lastSoundTime=-1;
   final frameTime=ValueNotifier<double>(0);
   final playbackClock=PlaybackClock();
@@ -101,8 +101,57 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       unawaited(playEffect());
     }
   }
+  List<Offset> get activeTouches=>previewTouches.values.take(2).toList();
+  Offset focalPoint(List<Offset> points)=>points.length==1?points.first:(points[0]+points[1])/2;
+  bool touchesTable(TableDraft m,Size size){
+    if(previewTouches.isEmpty||(!guide&&(time<m.start||time>m.end)))return false;
+    final rect=Rect.fromLTWH(m.x*size.width,m.y*size.height,m.w*size.width,m.h*size.height);
+    final points=activeTouches;
+    return points.any(rect.contains)||rect.contains(focalPoint(points));
+  }
+  void beginPreview(PointerDownEvent e,TableDraft m,Size size){
+    if(busy)return;
+    setState((){
+      previewTouches[e.pointer]=e.localPosition;
+      // Either finger or the midpoint may select the table.
+      dragTable=dragTable||touchesTable(m,size);
+    });
+  }
+  void movePreview(PointerMoveEvent e,TableDraft m,Size size){
+    if(!previewTouches.containsKey(e.pointer)||busy||size.isEmpty)return;
+    final before=activeTouches;
+    previewTouches[e.pointer]=e.localPosition;
+    final after=activeTouches;
+    if(!dragTable||before.length!=after.length||before.isEmpty)return;
+    final oldFocus=focalPoint(before),newFocus=focalPoint(after);
+    double scale=1;
+    if(before.length==2){
+      final oldDistance=(before[0]-before[1]).distance;
+      final newDistance=(after[0]-after[1]).distance;
+      // Avoid division by zero when fingertips nearly coincide.
+      if(oldDistance>=2&&newDistance>=2)scale=newDistance/oldDistance;
+    }
+    if(oldFocus==newFocus&&scale==1)return;
+    if(!editingGesture&&player?.value.isPlaying==true){
+      final p=player!;
+      unawaited(p.pause().catchError((Object e){debugPrint('Pause for editing: $e');}));
+    }
+    setState((){
+      editingGesture=true;guide=true;
+      m.transformGeometry(
+        oldFocusX:oldFocus.dx/size.width,oldFocusY:oldFocus.dy/size.height,
+        newFocusX:newFocus.dx/size.width,newFocusY:newFocus.dy/size.height,
+        scale:scale,
+      );
+    });
+  }
   void releasePreview(PointerEvent e){
-    if(previewPointer==e.pointer&&mounted)setState((){previewPointer=null;dragTable=false;});
+    if(!previewTouches.containsKey(e.pointer)||!mounted)return;
+    setState((){
+      previewTouches.remove(e.pointer);
+      // Rebase implicitly on the remaining fingers; no jump on 2 -> 1.
+      if(previewTouches.isEmpty){dragTable=false;editingGesture=false;}
+    });
   }
   Widget choice(String label,String current,Map<String,String> labels,ValueChanged<String> change)=>DropdownButtonFormField<String>(
     key:ValueKey('$label-$current'),initialValue:current,decoration:InputDecoration(labelText:label),
@@ -112,15 +161,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     constraints:const BoxConstraints(maxHeight:430),
     child:AspectRatio(aspectRatio:p.value.aspectRatio,child:LayoutBuilder(builder:(ctx,b)=>Listener(
       behavior:HitTestBehavior.opaque,
-      onPointerDown:(e){
-        if(busy||previewPointer!=null)return;
-        final hit=Rect.fromLTWH(m.x*b.maxWidth,m.y*b.maxHeight,m.w*b.maxWidth,m.h*b.maxHeight).contains(e.localPosition);
-        setState((){previewPointer=e.pointer;dragTable=guide&&hit;});
-      },
-      onPointerMove:(e){
-        if(e.pointer!=previewPointer||!dragTable||busy)return;
-        setState((){m.x+=e.delta.dx/b.maxWidth;m.y+=e.delta.dy/b.maxHeight;m.normalize(duration);});
-      },
+      onPointerDown:(e)=>beginPreview(e,m,b.biggest),
+      onPointerMove:(e)=>movePreview(e,m,b.biggest),
       onPointerUp:releasePreview,onPointerCancel:releasePreview,
       child:RawGestureDetector(behavior:HitTestBehavior.opaque,
         gestures:busy?{}:{EagerGestureRecognizer:GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(()=>EagerGestureRecognizer(),(r){})},
@@ -141,7 +183,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       candidate=VideoPlayerController.file(File(file.path)); await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
       if(!mounted)return; final old=player;old?.removeListener(syncPlayback);if(clockRunning){frameTicker.stop();clockRunning=false;}resetClock(0);
-      setState((){player=candidate;path=file.path;draft=TableDraft(duration);guide=true;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
+      setState((){previewTouches.clear();dragTable=false;editingGesture=false;player=candidate;path=file.path;draft=TableDraft(duration);guide=true;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
     } catch(e){message(error(e));} finally{await candidate?.dispose();if(mounted)setState(()=>busy=false);}
   }
   Future<String?> askKey() async {
@@ -200,9 +242,9 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   double? parseTime(String s){const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}return double.tryParse(s.replaceAll('٫','.').trim());}
   Widget slider(String label,double value,double min,double max,ValueChanged<double> onChange)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text('$label: ${value.toStringAsFixed(2)}'),Slider(value:bounded(value,min,max),min:min,max:max,onChanged:busy||max<=min?null:(v)=>setState(()=>onChange(v)))]);
   Widget count(String name,int value,int max,ValueChanged<int> update)=>Expanded(child:DropdownButtonFormField<int>(key:ValueKey('$name-$value'),initialValue:value,decoration:InputDecoration(labelText:name),items:List.generate(max,(i)=>DropdownMenuItem(value:i+1,child:Text('${i+1}'))),onChanged:busy?null:(v){if(v!=null)setState(()=>update(v));}));
-  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewPointer==null?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
+  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
       Row(children:[Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),const SizedBox(width:8),Expanded(child:OutlinedButton(onPressed:busy?null:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;});},child:const Text('جدول دستی جدید')))]),
-      const SizedBox(height:10),Text('پیش‌نمایش • برای جابه‌جایی، جدول را بکشید',style:Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height:10),Text('پیش‌نمایش • یک انگشت: جابه‌جایی | دو انگشت: حرکت و تغییر اندازه',style:Theme.of(context).textTheme.titleSmall),
       preview(p,m),
       ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Row(children:[IconButton(onPressed:busy?null:()async{if(v.isPlaying){await p.pause();}else{setState(()=>guide=false);if(time>=duration-.03){await p.seekTo(Duration.zero);resetClock(0);}lastSoundTime=time-.001;await p.play();}},icon:Icon(v.isPlaying?Icons.pause:Icons.play_arrow)),Expanded(child:Slider(min:0,max:duration,value:bounded(v.position.inMilliseconds/1000,0,duration),onChangeStart:busy?null:(_){seeking=true;syncPlayback();},onChangeEnd:busy?null:(s)=>seekPreview(s,finish:true),onChanged:busy?null:(s)=>seekPreview(s,finish:false))),Text('${(v.position.inMilliseconds/1000).toStringAsFixed(1)} / ${duration.toStringAsFixed(1)}',textDirection:TextDirection.ltr) ])),
       SwitchListTile(value:guide,onChanged:busy?null:(v)=>setState(()=>guide=v),title:const Text('راهنمای موقعیت (نمایش کادر و همه متن‌ها)')),
