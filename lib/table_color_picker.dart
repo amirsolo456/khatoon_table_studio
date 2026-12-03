@@ -49,7 +49,7 @@ class _TableColorPickerState extends State<TableColorPicker>{
   @override Widget build(BuildContext context){
     final keyboard=MediaQuery.viewInsetsOf(context).bottom;
     final theme=Theme.of(context);
-    return Padding(padding:EdgeInsets.only(bottom:keyboard),child:FractionallySizedBox(heightFactor:keyboard>0?.95:.60,child:Column(children:[
+    return Padding(padding:EdgeInsets.only(bottom:keyboard),child:FractionallySizedBox(heightFactor: keyboard > 0 ? 0.95 : 0.60,child:Column(children:[
       Padding(padding:const EdgeInsets.fromLTRB(16,6,8,2),child:Row(children:[
         Expanded(child:Text(widget.lines?'رنگ خطوط جدول':'رنگ پس‌زمینه جدول',style:theme.textTheme.titleLarge)),
         IconButton(tooltip:'لغو',onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.close)),
