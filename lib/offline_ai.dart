@@ -14,7 +14,17 @@ class AiStop{
 }
 class AiCancelled implements Exception{const AiCancelled();}
 
+enum SpeechQuality {small,medium}
+String normalizePersianSpeech(String text)=>text.replaceAll('ي','ی').replaceAll('ك','ک').replaceAll(RegExp(r'\s+'),' ').trim();
+
 class OfflineAi {
+  static bool _speechActive=false;
+  static const mediumName='ggml-medium-q5_0.bin';
+  static const mediumBytes=539212467;
+  static const livestockPrompt='گفت‌وگوی فارسی درباره دامداری و تجهیزات دامداری. اصطلاحات احتمالی: میش، قوچ، همو، هترو، افشاری، چندقلوزا، سرنگ، ویال، هنکه، خاتون.';
+  static Future<bool> hasMedium()async{
+    try{final file=File('${await directory()}/$mediumName');return await file.exists()&&await file.length()==mediumBytes;}catch(_){return false;}
+  }
   static bool _languageActive=false;
   static const speechName='ggml-small-q5_1.bin';
   static const languageName='Qwen3-1.7B-Q4_K_M.gguf';
@@ -24,26 +34,37 @@ class OfflineAi {
     if(path==null||path.isEmpty)throw StateError('مسیر مدل در دسترس نیست');
     return path;
   }
-  static Future<List<SpeechSpan>> transcribe(String video,double duration,void Function(String) report,{AiStop? stop})async{
+  static Future<List<SpeechSpan>> transcribe(String video,double duration,void Function(String) report,{AiStop? stop,SpeechQuality quality=SpeechQuality.small,bool wordTiming=true,String? vocabulary=livestockPrompt})async{
+    stop?.check();
+    if(_speechActive||_languageActive)throw StateError('موتور گفتار یا مدل زبانی هنوز مشغول است؛ پس از آزادسازی دوباره امتحان کنید.');
+    _speechActive=true;
+    try{return await _transcribe(video,duration,report,stop:stop,quality:quality,wordTiming:wordTiming,vocabulary:vocabulary);}
+    finally{_speechActive=false;}
+  }
+  static Future<List<SpeechSpan>> _transcribe(String video,double duration,void Function(String) report,{AiStop? stop,required SpeechQuality quality,required bool wordTiming,String? vocabulary})async{
     stop?.check();
     if(duration<=0||duration>180)throw StateError('نسخه آزمایشی: فیلم حداکثر سه دقیقه');
     final dir=await directory();
-    final speechFile=File('$dir/$speechName');
-    if(!await speechFile.exists()||await speechFile.length()<180000000)throw StateError('مدل گفتار نصب نیست: $speechName — install-models.ps1 را اجرا کنید.');
+    final medium=quality==SpeechQuality.medium,name=medium?mediumName:speechName;
+    final speechFile=File('$dir/$name');
+    if(!await speechFile.exists()||(medium?await speechFile.length()!=mediumBytes:await speechFile.length()<180000000)){
+      throw StateError(medium?'مدل دقیق نصب نیست یا ناقص است؛ install-speech-model.ps1 را اجرا کنید.':'مدل سبک نصب نیست؛ install-models.ps1 را اجرا کنید.');
+    }
     report('استخراج صدای فیلم…');
     final audio=await bridge.invokeMapMethod<String,dynamic>('offlineAudio',{'path':video});
     if(audio==null||audio['path'] is! String)throw StateError('استخراج صدا ناموفق بود');
     final source=File(audio['path'] as String),offset=number(audio['offset'],0);
     final speech=<SpeechSpan>[];
     try{
-      stop?.check();report('اجرای Whisper؛ تشخیص گفتار فارسی…');
-      final r=await Whisper(model:WhisperModel.small).transcribe(
-        transcribeRequest:TranscribeRequest(audio:source.path,language:'fa',threads:4,isTranslate:false,isNoTimestamps:false,splitOnWord:true,keepModelLoaded:false,initialPrompt:'گفتگوی فارسی درباره دامداری، سرنگ اتوماتیک، میش، قوچ، همو، هترو، افشاری و تجهیزات دامداری.'),
-        modelPath:'$dir/$speechName',onProgress:(p){if(stop?.stopped!=true)report('تشخیص گفتار فارسی: $p٪');});
+      stop?.check();report('بارگذاری Whisper '+(medium?'Medium':'Small')+'؛ تشخیص گفتار فارسی…');
+      final r=await Whisper(model:medium?WhisperModel.medium:WhisperModel.small).transcribe(
+        transcribeRequest:TranscribeRequest(audio:source.path,language:'fa',threads:4,isTranslate:false,isNoTimestamps:false,splitOnWord:wordTiming,keepModelLoaded:false,suppressNonSpeechTokens:true,initialPrompt:vocabulary==null||vocabulary.trim().isEmpty?null:vocabulary.trim()),
+        modelPath:speechFile.path,onProgress:(p){if(stop?.stopped!=true)report('Whisper '+(medium?'Medium':'Small')+' • تشخیص گفتار فارسی: $p٪');});
       stop?.check();
       for(final s in r.segments??[]){
         final a=bounded(s.fromTs.inMicroseconds/1000000+offset,0,duration),b=bounded(s.toTs.inMicroseconds/1000000+offset,a,duration);
-        if(b>a&&s.text.trim().isNotEmpty)speech.add(SpeechSpan(a,b,s.text.trim()));
+        final text=normalizePersianSpeech(s.text);
+        if(b>a&&text.isNotEmpty)speech.add(SpeechSpan(a,b,text));
       }
       speech.sort((a,b)=>a.start.compareTo(b.start));
     }finally{

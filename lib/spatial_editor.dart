@@ -33,7 +33,14 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   Uint8List? frame;
   bool busy=false,scanning=false,stopScan=false,vision=false;
   int visionEpoch=0,elapsed=0;
-  Timer? visionTimer;
+  Timer? visionTimer,speechTimer;
+  AiStop? speechStop;
+  int speechElapsed=0;
+  bool mediumInstalled=false;
+  SpeechQuality speechQuality=SpeechQuality.small;
+  bool wordTiming=false;
+  final vocabularyController=TextEditingController();
+  bool checkingSpeechModels=true;
   String status='',scene='unknown';
   int? tablePixels,maskPixels;
   List<SurfacePlacement> candidates=[];
@@ -45,8 +52,13 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
     super.initState();
     if(track.cues.isNotEmpty){selected=track.at(frameTime)??track.cues.first;individual=!widget.scoped&&selected!.placement!=null;if(!widget.scoped&&track.at(frameTime)==null)frameTime=(selected!.start+selected!.end)/2;}
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)loadFrame();});
+    if(!widget.scoped)unawaited(checkSpeechModels());
   }
-  @override void dispose(){visionTimer?.cancel();if(vision)unawaited(_bridge.invokeMethod<void>('sceneCancel').catchError((Object _){}));unawaited(_bridge.invokeMethod<void>('sceneRelease').catchError((Object _){}));super.dispose();}
+  Future<void> checkSpeechModels()async{
+    final installed=await OfflineAi.hasMedium();
+    if(mounted)setState((){checkingSpeechModels=false;mediumInstalled=installed;speechQuality=installed?SpeechQuality.medium:SpeechQuality.small;});
+  }
+  @override void dispose(){vocabularyController.dispose();speechTimer?.cancel();speechStop?.cancel();visionTimer?.cancel();if(vision)unawaited(_bridge.invokeMethod<void>('sceneCancel').catchError((Object _){}));unawaited(_bridge.invokeMethod<void>('sceneRelease').catchError((Object _){}));super.dispose();}
   SurfacePlacement get placement=>individual&&selected!=null?(selected!.placement??track.placement):track.placement;
   SpatialCue get example=>SpatialCue((widget.scoped?track.at(frameTime)?.text??selected?.text:selected?.text)??'نمونه زیرنویس فارسی',0,1,placement:placement);
   void setPlacement(SurfacePlacement p){
@@ -97,9 +109,12 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
       if(yes!=true||!mounted)return;
     }
     bool refresh=false;
-    setState(()=>busy=true);
+    final stop=AiStop(),quality=speechQuality,words=wordTiming,prompt=vocabularyController.text;
+    setState((){busy=true;speechStop=stop;speechElapsed=0;status='آماده‌سازی تشخیص گفتار…';});
+    speechTimer?.cancel();speechTimer=Timer.periodic(const Duration(seconds:1),(_){if(mounted)setState(()=>speechElapsed++);});
     try{
-      final speech=await OfflineAi.transcribe(widget.video,widget.duration,(s){if(mounted)setState(()=>status=s);});
+      final speech=await OfflineAi.transcribe(widget.video,widget.duration,(s){if(mounted&&!stop.stopped)setState(()=>status=s);},stop:stop,quality:quality,wordTiming:words,vocabulary:prompt);
+      stop.check();
       final cues=captionsFromSpeech(speech,widget.duration);
       if(!mounted)return;
       if(cues.isEmpty){setState(()=>status='متن زمان‌دار پیدا نشد؛ زیرنویس دستی در دسترس است.');return;}
@@ -107,8 +122,8 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
         track.cues..clear()..addAll(cues);selected=cues.first;individual=false;frameTime=(selected!.start+selected!.end)/2;refresh=true;
         status='${cues.length} زیرنویس تولید شد؛ متن و زمان‌ها را بازبینی کنید.';
       });
-    }catch(e){if(mounted)setState(()=>status='$e');}
-    finally{if(mounted){setState(()=>busy=false);if(refresh)await loadFrame();}}
+    }on AiCancelled{if(mounted)setState(()=>status='تشخیص متوقف شد؛ زیرنویس قبلی حفظ شد.');}catch(e){if(mounted)setState(()=>status='$e');}
+    finally{speechTimer?.cancel();if(mounted){setState((){busy=false;speechStop=null;});if(refresh)await loadFrame();}}
   }
   Future<void> scanVideo()async{
     if(busy||track.cues.isEmpty)return;
@@ -211,12 +226,31 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
           if(moveSurface)SpatialQuadTouch(place:p,enabled:!busy,onChanged:setPlacement,child:CustomPaint(painter:SurfaceGuidePainter([p]))),
         ]))))),
         if(busy)const LinearProgressIndicator(),
+        if(speechStop!=null)Row(mainAxisAlignment:MainAxisAlignment.center,children:[Text('$speechElapsed ثانیه'),TextButton(onPressed:speechStop!.stopped?null:(){speechStop!.cancel();setState(()=>status='درخواست توقف؛ تا پایان پردازش بومی ممکن است زمان ببرد.');},child:const Text('توقف گفتار'))]),
         if(vision)Row(mainAxisAlignment:MainAxisAlignment.center,children:[Text('$elapsed ثانیه'),TextButton(onPressed:cancelVision,child:const Text('توقف تحلیل'))]),
         if(status.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Text(status,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12))),
         Expanded(flex:5,child:ListView(padding:const EdgeInsets.all(10),children:[
+          if(!widget.scoped)ExpansionTile(
+            initiallyExpanded:true,
+            title:Text('کیفیت گفتار فارسی • '+(speechQuality==SpeechQuality.medium?'دقیق‌تر':'سبک')),
+            children:[
+              DropdownButtonFormField<SpeechQuality>(key:ValueKey(speechQuality),initialValue:speechQuality,decoration:const InputDecoration(labelText:'مدل تشخیص گفتار'),items:[
+                const DropdownMenuItem(value:SpeechQuality.small,child:Text('Small • سبک / سریع‌تر')),
+                DropdownMenuItem(value:SpeechQuality.medium,enabled:mediumInstalled,child:Text(mediumInstalled?'Medium • دقیق‌تر':'Medium • نصب نشده')),
+              ],onChanged:busy?null:(v){if(v!=null)setState(()=>speechQuality=v);}),
+              if(!mediumInstalled&&!checkingSpeechModels)const Padding(padding:EdgeInsets.symmetric(vertical:6),child:Text('برای مدل دقیق‌تر، install-speech-model.ps1 را روی کامپیوتر اجرا کنید و این صفحه را دوباره باز کنید.',style:TextStyle(fontSize:11))),
+              const Padding(padding:EdgeInsets.symmetric(vertical:4),child:Text('مدل Medium کندتر و پرمصرف‌تر است. نتیجه باید با صدای اصلی بازبینی شود.',style:TextStyle(fontSize:11))),
+              SwitchListTile(dense:true,value:wordTiming,onChanged:busy?null:(v)=>setState(()=>wordTiming=v),title:const Text('زمان‌بندی کلمه‌ای'),subtitle:const Text('خاموش: قطعه‌های گفتاری طبیعی‌تر؛ روشن: زمان‌بندی ریزتر و احتمال شکست کلمات')),
+              TextFormField(controller:vocabularyController,enabled:!busy,maxLength:250,maxLines:2,decoration:const InputDecoration(labelText:'واژه‌های کمکی (اختیاری)',hintText:'مثلاً همو، هترو، افشاری، سرنگ هنکه')),
+              Align(alignment:AlignmentDirectional.centerStart,child:TextButton(onPressed:busy?null:()async{
+                final v=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('واژه‌های تخصصی دامداری'),content:const Text(OfflineAi.livestockPrompt),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,OfflineAi.livestockPrompt),child:const Text('استفاده'))]));
+                if(v!=null&&mounted)vocabularyController.text=v;
+              },child:const Text('واژه‌های آماده دامداری'))),
+            ],
+          ),
           if(widget.scoped)Text('تمام زیرنویس‌های این بازه: '+lo.toStringAsFixed(2)+' تا '+(widget.regionEnd??hi).toStringAsFixed(2)+' ثانیه'),
           Row(children:[
-            if(!widget.scoped)Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:transcribe,icon:const Icon(Icons.subtitles),label:const Text('گفتار فارسی'))),
+            if(!widget.scoped)Expanded(child:FilledButton.tonalIcon(onPressed:busy||checkingSpeechModels?null:transcribe,icon:const Icon(Icons.subtitles),label:const Text('گفتار فارسی'))),
             if(!widget.scoped)const SizedBox(width:6),
             Expanded(child:FilledButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true),icon:const Icon(Icons.auto_awesome),label:const Text('تحلیل سریع'))),
           ]),
