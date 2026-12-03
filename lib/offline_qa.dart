@@ -121,6 +121,39 @@ List<QaPair> markedQuestionFallback(List<SpeechSpan> speech,double duration){
   }
   return out;
 }
+/// Fast, local Persian question candidates without a language model.
+/// Explicit question marks/wording are stronger evidence than a short phrase
+/// followed by an affirmative reply. All candidates remain editable.
+List<QaPair> quickQuestionCandidates(List<SpeechSpan> speech,double duration){
+  final phrases=speechPhrases(speech,pauseThreshold:.24),out=<QaPair>[];
+  bool explicit(SpeechPhrase p){
+    final text=_plainFa(p.text);
+    return p.markedQuestion||RegExp(r'(^|\s)(چرا|چطور|چجوری|چگونه|چقدر|چند|چنده|چندتا|چند تایی|کدام|کدوم|کجا|کی|آیا|چی|چیه|چیست|چه زمانی|میشه|می شود)(\s|$)').hasMatch(text);
+  }
+  bool reply(SpeechPhrase p)=>RegExp(r'^(بله|آره|اره|نه|خیر|جانم|بفرمایید|درسته|دقیقا|دقیقاً|حتما|حتماً)(\s|$)').hasMatch(_plainFa(p.text));
+  bool possible(int i){
+    if(i+1>=phrases.length)return false;
+    final p=phrases[i];
+    if(explicit(p))return true;
+    // Elliptical questions, e.g. "همو با همو" followed by "بله".
+    return p.last-p.first<=5&&p.end-p.start<=3.5&&p.pauseAfter>=.20&&reply(phrases[i+1]);
+  }
+  for(var i=0;i<phrases.length-1;i++){
+    if(!possible(i)||possible(i+1))continue;
+    final p=phrases[i],first=phrases[i+1].first;
+    var last=phrases[i+1].last;
+    for(var j=i+2;j<phrases.length;j++){
+      if(possible(j)||explicit(phrases[j])||phrases[j].start-speech[last].end>2||phrases[j].end-p.end>25)break;
+      last=phrases[j].last;
+    }
+    final answer=joinSpeech(speech,first,last),aStart=speech[first].start,aEnd=speech[last].end;
+    final social=const {'جانم','جان','بفرمایید','بفرما','سلام'}.contains(_plainFa(phrases[i+1].text));
+    final h=p.text,cell=answer;
+    final pair=QaPair(p.text,answer,h,cell,p.start,math.min(p.end,aStart),aStart,aEnd,p.start,math.max(aStart,math.min(aEnd,duration-.001)),suggested:explicit(p)&&!social&&usefulForTable(p.text,answer));
+    if(pair.valid(duration)&&(out.isEmpty||pair.qStart>=out.last.aEnd))out.add(pair);
+  }
+  return out;
+}
 /// Preserve additional explicitly marked questions missed by the language
 /// model without overriding or overlapping already recognized pairs.
 List<QaPair> completeReview(List<QaPair> model,List<SpeechSpan> speech,double duration){
