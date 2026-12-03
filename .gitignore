@@ -1,0 +1,14 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+.idea/
+*.iml
+/android/
+/.metadata
+*.jks
+*.keystore
+key.properties
+.env*
+*.mp4
+*.m4a

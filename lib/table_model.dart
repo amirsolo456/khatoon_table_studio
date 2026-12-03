@@ -1,0 +1,51 @@
+import 'dart:math' as math;
+
+double bounded(num value, double min, double max) => value.isFinite ? value.clamp(min, max).toDouble() : min;
+double number(dynamic v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
+class TableCellData {
+  String text;
+  double at;
+  TableCellData([this.text = '', this.at = 0]);
+  Map<String, dynamic> toJson() => {'text': text, 'at': at};
+}
+class TableDraft {
+  String title = '', reason = '';
+  bool needed = true;
+  double start = 0, end, x = .05, y = .12, w = .9, h = .35, opacity = .82;
+  final List<String> headers = [];
+  final List<List<TableCellData>> rows = [];
+  TableDraft(double duration, {int rowCount = 3, int columnCount = 3}) : end = duration { resize(rowCount, columnCount); }
+  void resize(int rowCount, int columnCount) {
+    final r = rowCount.clamp(1, 10).toInt(), c = columnCount.clamp(1, 5).toInt();
+    while (headers.length < c) { headers.add(''); }
+    if (headers.length > c) { headers.removeRange(c, headers.length); }
+    while (rows.length < r) { rows.add([]); }
+    if (rows.length > r) { rows.removeRange(r, rows.length); }
+    for (final row in rows) {
+      while (row.length < c) { row.add(TableCellData('', start)); }
+      if (row.length > c) { row.removeRange(c, row.length); }
+    }
+  }
+  void normalize(double duration) {
+    start = bounded(start, 0, duration); end = bounded(end, start, duration);
+    w = bounded(w, .15, 1); h = bounded(h, .08, 1);
+    x = bounded(x, 0, 1-w); y = bounded(y, 0, 1-h);
+    opacity = bounded(opacity, .1, 1);
+    for (final row in rows) { for (final cell in row) { cell.at = bounded(cell.at, start, end); } }
+  }
+  factory TableDraft.fromJson(Map<String, dynamic> j, double duration) {
+    final hs = j['headers'] is List ? j['headers'] as List : [];
+    final rs = j['rows'] is List ? j['rows'] as List : [];
+    final m = TableDraft(duration, rowCount: math.max(1, rs.length), columnCount: math.max(1, hs.length));
+    m.title = j['title']?.toString() ?? ''; m.reason = j['reason']?.toString() ?? ''; m.needed = j['needed'] != false;
+    m.start = number(j['start'], 0); m.end = number(j['end'], duration);
+    m.x = number(j['x'], .05); m.y = number(j['y'], .12); m.w = number(j['w'], .9); m.h = number(j['h'], .35); m.opacity = number(j['opacity'], .82);
+    for (var c=0; c<math.min(hs.length,m.headers.length); c++) { m.headers[c]=hs[c]?.toString()??''; }
+    for (var r=0; r<math.min(rs.length,m.rows.length); r++) {
+      final row=rs[r]; if (row is! List) { continue; }
+      for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { m.rows[r][c]=TableCellData(v['text']?.toString()??'',number(v['at'],m.start)); } }
+    }
+    m.normalize(duration); return m;
+  }
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'headers':headers,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+}
