@@ -26,7 +26,9 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   late double frameTime=widget.playhead.clamp(0,widget.duration).toDouble();
   late double aspect=widget.aspect;
   Uint8List? frame;
-  bool busy=false,scanning=false,stopScan=false;
+  bool busy=false,scanning=false,stopScan=false,vision=false;
+  int visionEpoch=0,elapsed=0;
+  Timer? visionTimer;
   String status='',scene='unknown';
   List<SurfacePlacement> candidates=[];
   SpatialCue? selected;
@@ -38,27 +40,47 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
     if(track.cues.isNotEmpty){selected=track.at(frameTime)??track.cues.first;individual=selected!.placement!=null;if(track.at(frameTime)==null)frameTime=(selected!.start+selected!.end)/2;}
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)loadFrame();});
   }
-  @override void dispose(){unawaited(_bridge.invokeMethod<void>('sceneRelease').catchError((Object _){}));super.dispose();}
+  @override void dispose(){visionTimer?.cancel();if(vision)unawaited(_bridge.invokeMethod<void>('sceneCancel').catchError((Object _){}));unawaited(_bridge.invokeMethod<void>('sceneRelease').catchError((Object _){}));super.dispose();}
   SurfacePlacement get placement=>individual&&selected!=null?(selected!.placement??track.placement):track.placement;
   SpatialCue get example=>SpatialCue(selected?.text??'نمونه زیرنویس فارسی',0,1,placement:placement);
   void setPlacement(SurfacePlacement p){
     setState((){if(individual&&selected!=null){selected!.placement=p;}else{track.placement=p;}});
   }
-  Future<void> loadFrame({bool analyze=false})async{
+  void startVisionClock(){
+    visionTimer?.cancel();elapsed=0;
+    visionTimer=Timer.periodic(const Duration(seconds:1),(_)async{
+      if(!mounted||!vision)return;
+      setState(()=>elapsed++);
+      try{
+        final stage=await _bridge.invokeMethod<String>('sceneStatus');
+        if(mounted&&vision)setState(()=>status=const {'frame':'خواندن فریم…','segmentation':'تشخیص سطوح…','depth':'تشخیص عمق…','geometry':'محاسبه جایگاه…'}[stage]??status);
+      }catch(_){}
+    });
+  }
+  void cancelVision(){
+    if(!vision)return;
+    visionEpoch++;stopScan=true;visionTimer?.cancel();
+    unawaited(_bridge.invokeMethod<void>('sceneCancel').catchError((Object _){}));
+    setState((){busy=false;vision=false;scanning=false;status='توقف درخواست شد؛ تا آزادسازی موتور ممکن است تحلیل مجدد موقتاً در دسترس نباشد.';});
+  }
+  Future<void> loadFrame({bool analyze=false,bool detailed=false})async{
     if(busy)return;
-    setState((){busy=true;status=analyze?'تحلیل آفلاین سطح و عمق…':'خواندن فریم…';candidates=[];scene='unknown';});
+    final epoch=++visionEpoch;
+    setState((){busy=true;vision=true;status=analyze?'تحلیل آفلاین محیط…':'خواندن فریم…';candidates=[];scene='unknown';});
+    startVisionClock();
     try{
-      final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':frameTime,'analyze':analyze});
-      if(!mounted)return;
+      final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':frameTime,'analyze':analyze,'detailed':detailed}).timeout(Duration(seconds:analyze?(detailed?125:60):20));
+      if(!mounted||epoch!=visionEpoch)return;
       if(r==null||r['frame'] is! Uint8List)throw StateError('فریم در دسترس نیست');
       setState((){
         frame=r['frame'] as Uint8List;aspect=(r['aspect'] as num?)?.toDouble()??aspect;
         candidates=(r['candidates'] as List? ?? []).whereType<Map>().map(SurfacePlacement.fromJson).where((p)=>p.type!='manual').toList();
         scene=r['scene']?.toString()??'unknown';
-        status=analyze?(candidates.isEmpty?'سطح مناسب پیدا نشد؛ دستی تنظیم کنید.':'یک سطح پیشنهادی را انتخاب کنید.'): '';
+        status=analyze?(candidates.isEmpty?'سطح مناسب پیدا نشد؛ دستی تنظیم کنید.':'یک سطح پیشنهادی را انتخاب کنید.'):'';
       });
-    }catch(e){if(mounted)setState(()=>status='$e');}
-    finally{if(mounted)setState(()=>busy=false);}
+    }on TimeoutException{if(mounted&&epoch==visionEpoch){cancelVision();setState(()=>status='مهلت تحلیل پایان یافت؛ تنظیم دستی در دسترس است.');}}
+    catch(e){if(mounted&&epoch==visionEpoch)setState(()=>status='$e');}
+    finally{if(mounted&&epoch==visionEpoch){visionTimer?.cancel();setState((){busy=false;vision=false;});}}
   }
   Future<void> transcribe()async{
     if(busy)return;
@@ -86,31 +108,33 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
     final chosen=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
       title:const Text('اسنپ چندفریمی'),
       content:Column(mainAxisSize:MainAxisSize.min,children:[
-        const Text('حداکثر ۸ فریم در زمان زیرنویس‌ها بررسی می‌شود. فقط زیرنویس‌هایی که نزدیک فریم بررسی‌شده‌اند و سطح انتخابی پیدا شده، جایگاه مستقل می‌گیرند. سایر جایگاه‌ها حفظ می‌شوند.'),
+        const Text('حداکثر ۳ فریم در زمان زیرنویس‌ها بررسی می‌شود. فقط زیرنویس‌هایی که نزدیک فریم بررسی‌شده‌اند و سطح انتخابی پیدا شده، جایگاه مستقل می‌گیرند. سایر جایگاه‌ها حفظ می‌شوند.'),
         DropdownButtonFormField<String>(initialValue:surface,items:surfaceLabels.entries.where((e)=>e.key!='manual').map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:(v){if(v!=null)local(()=>surface=v);}),
       ]),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,surface),child:const Text('تحلیل و اسنپ'))],
     )));
     if(chosen==null||!mounted||busy)return;
     final ordered=[...track.cues]..sort((a,b)=>a.start.compareTo(b.start));
-    final n=ordered.length<8?ordered.length:8;
+    final n=ordered.length<3?ordered.length:3;
     final targets=List.generate(n,(i)=>ordered[n==1?0:(i*(ordered.length-1)/(n-1)).round()]);
     final samples=<({double time,SurfacePlacement? place})>[];
-    setState((){busy=true;scanning=true;stopScan=false;status='تحلیل چند فریم…';candidates=[];});
+    final epoch=++visionEpoch;
+    setState((){busy=true;vision=true;scanning=true;stopScan=false;status='تحلیل چند فریم…';candidates=[];});
+    startVisionClock();
     String? failure;
     try{
       for(var i=0;i<targets.length;i++){
-        if(stopScan||!mounted)break;
+        if(stopScan||!mounted||epoch!=visionEpoch)break;
         final t=(targets[i].start+targets[i].end)/2;
         setState(()=>status='تحلیل فریم ${i+1} از $n');
-        final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':t,'analyze':true});
-        if(!mounted)break;
+        final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':t,'analyze':true,'detailed':false}).timeout(const Duration(seconds:60));
+        if(!mounted||epoch!=visionEpoch)break;
         final found=(r?['candidates'] as List? ?? []).whereType<Map>().map(SurfacePlacement.fromJson).where((p)=>p.type==chosen).toList();
         samples.add((time:t,place:found.isEmpty?null:found.first));
       }
-    }catch(e){failure='$e';}
+    }catch(e){failure='$e';if(e is TimeoutException&&mounted&&epoch==visionEpoch)unawaited(_bridge.invokeMethod<void>('sceneCancel').catchError((Object _){}));}
     finally{
-      if(mounted)setState((){
+      if(mounted&&epoch==visionEpoch){visionTimer?.cancel();setState((){
         var applied=0;
         for(final cue in ordered){
           if(samples.isEmpty)break;
@@ -120,9 +144,9 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
           if(nearest.place!=null&&(nearest.time-t).abs()<=1.5){cue.placement=nearest.place;applied++;}
         }
         individual=selected?.placement!=null;
-        busy=false;scanning=false;
+        busy=false;vision=false;scanning=false;
         status='اسنپ $applied از ${ordered.length} زیرنویس؛ ${stopScan?'متوقف شد.':'بخش‌های بررسی‌نشده حفظ شدند.'}${failure==null?'':'\n$failure'}';
-      });
+      });}
     }
   }
   void select(SpatialCue cue){
@@ -168,14 +192,15 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
           CustomPaint(painter:SpatialPreviewPainter(track,example)),
         ]))))),
         if(busy)const LinearProgressIndicator(),
-        if(scanning)TextButton(onPressed:stopScan?null:()=>setState(()=>stopScan=true),child:const Text('توقف پس از فریم فعلی')),
+        if(vision)Row(mainAxisAlignment:MainAxisAlignment.center,children:[Text('$elapsed ثانیه'),TextButton(onPressed:cancelVision,child:const Text('توقف تحلیل'))]),
         if(status.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Text(status,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12))),
         Expanded(flex:5,child:ListView(padding:const EdgeInsets.all(10),children:[
           Row(children:[
             Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:transcribe,icon:const Icon(Icons.subtitles),label:const Text('گفتار فارسی'))),
             const SizedBox(width:6),
-            Expanded(child:FilledButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true),icon:const Icon(Icons.auto_awesome),label:const Text('تحلیل محیط'))),
+            Expanded(child:FilledButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true),icon:const Icon(Icons.auto_awesome),label:const Text('تحلیل سریع'))),
           ]),
+          OutlinedButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true,detailed:true),icon:const Icon(Icons.layers_outlined),label:const Text('تحلیل دقیق با مدل عمق')),
           Text('فریم مرجع: ${frameTime.toStringAsFixed(2)} ثانیه • ${scene=='outdoor'?'احتمالاً فضای باز':scene=='indoor'?'احتمالاً فضای بسته':'محیط نامشخص'}',style:const TextStyle(fontSize:12)),
           Slider(min:0,max:widget.duration,value:frameTime.clamp(0,widget.duration).toDouble(),onChanged:busy?null:(v)=>setState(()=>frameTime=v),onChangeEnd:busy?null:(_)=>loadFrame()),
           SwitchListTile(dense:true,value:individual,title:const Text('جایگاه مستقل زیرنویس انتخاب‌شده'),onChanged:busy||selected==null?null:(v)=>setState((){

@@ -6,6 +6,8 @@ import ai.onnxruntime.*;
 import java.io.*;
 import java.nio.*;
 import java.util.*;
+import java.util.concurrent.*;
+import android.util.Log;
 
 final class SceneVision {
  static final String SEG="pp-mobileseg-base.onnx",DEPTH="depth-anything-v2-small-q8.onnx";
@@ -27,7 +29,7 @@ final class SceneVision {
    return b;
   }catch(RuntimeException e){throw new IOException("Video frame unavailable",e);}
  }
- static Map<String,Object> inspect(String path,double seconds,File dir,boolean analyze)throws Exception{
+ static Map<String,Object> inspect(String path,double seconds,File dir,boolean analyze,boolean detailed)throws Exception{
   Bitmap b=frame(path,seconds);
   try{
    ByteArrayOutputStream out=new ByteArrayOutputStream();b.compress(Bitmap.CompressFormat.JPEG,82,out);
@@ -37,9 +39,13 @@ final class SceneVision {
    if(!analyze)return result;
    File seg=new File(dir,SEG),depth=new File(dir,DEPTH);
    if(!seg.isFile()||seg.length()!=24139151L)throw new IOException("مدل تشخیص محیط نصب نیست؛ install-vision-models.ps1 را اجرا کنید.");
-   if(!depth.isFile()||depth.length()<26000000L)throw new IOException("مدل عمق نصب نیست؛ install-vision-models.ps1 را اجرا کنید.");
+   if(detailed&&(!depth.isFile()||depth.length()<26000000L))throw new IOException("مدل عمق نصب نیست؛ install-vision-models.ps1 را اجرا کنید.");
+   checkCancelled();stage="segmentation";Log.i("KhatoonVision","Segmentation start");
    int[] labels=segment(b,seg);
-   float[] distances=depth(b,depth);
+   checkCancelled();Log.i("KhatoonVision","Segmentation done");
+   float[] distances=new float[GRID*GRID];
+   if(detailed){stage="depth";Log.i("KhatoonVision","Depth start");distances=depth(b,depth);Log.i("KhatoonVision","Depth done");}
+   checkCancelled();stage="geometry";
    result.put("candidates",suggest(b,labels,distances));
    int sky=0,indoor=0,ground=0;
    for(int label:labels){if(label==2)sky++;if(label==3||label==5)indoor++;if(isGround(label))ground++;}
@@ -68,7 +74,23 @@ final class SceneVision {
  // Reuse a direct, pinned output buffer for multi-frame segmentation;
  // don't duplicate 150*512*512 logits in the Java heap.
  private static FloatBuffer segmentationScores;
- static synchronized void release(){segmentationScores=null;}
+ static void release(){/* No UI-thread lock; retain reusable buffer until process exit. */}
+ private static final Object runLock=new Object();
+ private static OrtSession.RunOptions activeRun;
+ private static volatile boolean cancelled=false;
+ static volatile String stage="idle";
+ static void begin(){cancelled=false;stage="frame";}
+ static void cancel(){synchronized(runLock){cancelled=true;if(activeRun!=null)try{activeRun.setTerminate(true);}catch(Exception ignored){}}}
+ static void checkCancelled()throws IOException{if(cancelled)throw new IOException("تحلیل محیط متوقف شد یا مهلت آن پایان یافت");}
+ private static final ScheduledExecutorService watchdog=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"KhatoonVisionTimeout");t.setDaemon(true);return t;});
+ private static OrtSession.Result runBounded(OrtSession session,Map<String,OnnxTensor> input,Map<String,OnnxTensor> pinned,int seconds)throws Exception{
+  try(OrtSession.RunOptions run=new OrtSession.RunOptions()){
+   synchronized(runLock){checkCancelled();activeRun=run;}
+   ScheduledFuture<?> timer=watchdog.schedule(()->{synchronized(runLock){if(activeRun==run){cancelled=true;try{run.setTerminate(true);}catch(Exception ignored){}}}},seconds,TimeUnit.SECONDS);
+   try{return pinned==null?session.run(input,run):session.run(input,Collections.emptySet(),pinned,run);}
+   finally{timer.cancel(false);synchronized(runLock){activeRun=null;}}
+  }
+ }
  private static OrtSession.SessionOptions options()throws OrtException{
   OrtSession.SessionOptions opts=new OrtSession.SessionOptions();opts.setIntraOpNumThreads(3);opts.setInterOpNumThreads(1);return opts;
  }
@@ -80,7 +102,7 @@ final class SceneVision {
   try(OrtSession.SessionOptions opts=options();OrtSession session=env.createSession(file.getAbsolutePath(),opts);
       OnnxTensor input=OnnxTensor.createTensor(env,image.tensor,new long[]{1,3,n,n});
       OnnxTensor output=OnnxTensor.createTensor(env,scores,new long[]{1,150,n,n});
-      OrtSession.Result result=session.run(Collections.singletonMap(session.getInputNames().iterator().next(),input),Collections.singletonMap(session.getOutputNames().iterator().next(),output))){
+      OrtSession.Result result=runBounded(session,Collections.singletonMap(session.getInputNames().iterator().next(),input),Collections.singletonMap(session.getOutputNames().iterator().next(),output),45)){
    int[] labels=new int[GRID*GRID];Arrays.fill(labels,-1);
    for(int y=0;y<GRID;y++)for(int x=0;x<GRID;x++){
     int p=image.y(y,n)*n+image.x(x,n),best=-1;float top=-Float.MAX_VALUE,second=-Float.MAX_VALUE;
@@ -94,7 +116,7 @@ final class SceneVision {
   OrtEnvironment env=OrtEnvironment.getEnvironment();int n=518;FrameInput image=new FrameInput(b,n);
   try(OrtSession.SessionOptions opts=options();OrtSession session=env.createSession(file.getAbsolutePath(),opts);
       OnnxTensor input=OnnxTensor.createTensor(env,image.tensor,new long[]{1,3,n,n});
-      OrtSession.Result result=session.run(Collections.singletonMap(session.getInputNames().iterator().next(),input))){
+      OrtSession.Result result=runBounded(session,Collections.singletonMap(session.getInputNames().iterator().next(),input),null,60)){
    OnnxTensor tensor=(OnnxTensor)result.get(0);long[] s=tensor.getInfo().getShape();
    if(s.length!=3&&s.length!=4)throw new IOException("Unexpected depth output");
    int h=(int)s[s.length-2],w=(int)s[s.length-1];

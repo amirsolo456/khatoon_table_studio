@@ -29,6 +29,7 @@ public class MainActivity extends FlutterActivity {
  private MethodChannel.Result pending;
  private File temp, soundBed;
  private boolean saving;
+ private boolean visionRunning=false;
  private SoundEffects.PreviewPlayer previewPlayer;
  @Override public void configureFlutterEngine(@NonNull FlutterEngine engine){
   super.configureFlutterEngine(engine);
@@ -38,15 +39,26 @@ public class MainActivity extends FlutterActivity {
   new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"ir.khatoon/table").setMethodCallHandler((call,result)->{
    try {
     switch(call.method){
-     case "bridgeInfo": result.success("0.5.0");break;
+     case "bridgeInfo": result.success("0.5.1");break;
      case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");previewPlayer.request(sound,volume.doubleValue(),result);break;}
      case "offlineModelDir": {File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");File dir=new File(storage,"models");if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cannot create model directory");result.success(dir.getAbsolutePath());break;}
+     case "sceneStatus": result.success(visionRunning?SceneVision.stage:"idle");break;
+     case "sceneCancel": SceneVision.cancel();result.success(null);break;
      case "sceneRelease": SceneVision.release();result.success(null);break;
-     case "sceneInspect": {String path=call.argument("path");Number seconds=call.argument("time");boolean analyze=Boolean.TRUE.equals(call.argument("analyze"));File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");File dir=new File(storage,"models");new Thread(()->{
-      try{java.util.Map<String,Object> data=SceneVision.inspect(path,seconds.doubleValue(),dir,analyze);runOnUiThread(()->result.success(data));}
-      catch(OutOfMemoryError e){runOnUiThread(()->result.error("VISION_MEMORY","حافظه کافی برای تحلیل این فریم وجود ندارد",null));}
-      catch(Exception|LinkageError e){runOnUiThread(()->result.error("VISION",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage(),null));}
-     }).start();break;}
+     case "sceneInspect": {
+      if(visionRunning){result.error("VISION_BUSY","تحلیل قبلی هنوز در حال آزادسازی است",null);break;}
+      String path=call.argument("path");Number seconds=call.argument("time");
+      boolean analyze=Boolean.TRUE.equals(call.argument("analyze")),detailed=Boolean.TRUE.equals(call.argument("detailed"));
+      File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");
+      File dir=new File(storage,"models");visionRunning=true;SceneVision.begin();
+      new Thread(()->{
+       try{
+        java.util.Map<String,Object> data=SceneVision.inspect(path,seconds.doubleValue(),dir,analyze,detailed);
+        runOnUiThread(()->{visionRunning=false;result.success(data);});
+       }catch(OutOfMemoryError e){runOnUiThread(()->{visionRunning=false;result.error("VISION_MEMORY","حافظه کافی برای تحلیل فریم وجود ندارد",null);});}
+       catch(Exception|LinkageError e){runOnUiThread(()->{visionRunning=false;result.error("VISION",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage(),null);});}
+      },"KhatoonVision").start();break;
+     }
      case "offlineAudio": {String path=call.argument("path");new Thread(()->{try{Uri uri=Uri.fromFile(new File(path));double offset=AiEngine.audioOffset(getApplicationContext(),uri);File file=AiEngine.audio(getApplicationContext(),uri);java.util.Map<String,Object> data=new java.util.HashMap<>();data.put("path",file.getAbsolutePath());data.put("offset",offset);runOnUiThread(()->result.success(data));}catch(Exception e){runOnUiThread(()->result.error("AUDIO",message(e),null));}}).start();break;}
      case "suggest": {String path=call.argument("path"),key=call.argument("key");Number dur=call.argument("duration");new Thread(()->{try{String json=AiEngine.suggest(getApplicationContext(),Uri.fromFile(new File(path)),key,dur.doubleValue()).toString();runOnUiThread(()->result.success(json));}catch(Exception e){runOnUiThread(()->result.error("AI",message(e),null));}}).start();break;}
      case "export": {if(pending!=null){result.error("BUSY","خروجی دیگری در حال اجرا است",null);break;}String path=call.argument("path"),json=call.argument("table");Number dur=call.argument("duration");startExport(path,TableModel.from(new JSONObject(json),dur.doubleValue()),result);break;}

@@ -1,4 +1,4 @@
-param([string]$Package="",[string]$Serial="",[switch]$DownloadOnly)
+param([string]$Package="",[string]$Serial="",[switch]$DownloadOnly,[switch]$FastOnly)
 $ErrorActionPreference="Stop"
 $root=Join-Path $PSScriptRoot "models"
 New-Item -ItemType Directory -Force $root | Out-Null
@@ -6,13 +6,14 @@ $models=@(
  @{Name="pp-mobileseg-base.onnx";Url="https://huggingface.co/srom5/pp-mobileseg-base-ade20k-onnx/resolve/main/pp-mobileseg-base.onnx";Sha256="7ce5e6dd5ca4496bab5b995dc14b6c5218d48f75c0abbb5c90093473614c033f"},
  @{Name="depth-anything-v2-small-q8.onnx";Url="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx";Sha256="fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d"}
 )
+if($FastOnly){$models=@($models | Where-Object {$_.Name -eq 'pp-mobileseg-base.onnx'})}
 foreach($m in $models){
  $dest=Join-Path $root $m.Name
  if(Test-Path $dest){
   if((Get-FileHash $dest -Algorithm SHA256).Hash -ne $m.Sha256){throw "Checksum mismatch: $dest. Remove only this file and retry."}
  }else{
   $part="$dest.part"
-  & curl.exe -L --fail --retry 3 -C - -o $part $m.Url
+  & curl.exe -L --fail --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 30 -C - -o $part $m.Url
   if($LASTEXITCODE -ne 0){throw "Download failed: $($m.Name)"}
   if((Get-FileHash $part -Algorithm SHA256).Hash -ne $m.Sha256){throw "Checksum mismatch: $part. Remove only this file and retry."}
   Move-Item -Force $part $dest

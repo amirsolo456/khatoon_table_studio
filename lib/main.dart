@@ -51,6 +51,9 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   bool timelineSeekRunning=false;
   int videoEpoch=0;
   bool leavingProject=false;
+  AiStop? aiStop;
+  Timer? aiElapsedTimer;
+  int aiElapsed=0;
   double? queuedTimelineSeek;
   final Map<int,Offset> previewTouches={};
   bool dragTable=false, seeking=false, editingGesture=false;
@@ -69,7 +72,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.5.0'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.5.1'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -308,7 +311,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   ));
   double get duration => (player?.value.duration.inMilliseconds??0)/1000;
   double get time => frameTime.value;
-  @override void dispose(){clockEpoch++;clockRunning=false;frameTicker.dispose();unawaited(soundPreview.dispose());ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
+  @override void dispose(){aiElapsedTimer?.cancel();aiStop?.cancel();clockEpoch++;clockRunning=false;frameTicker.dispose();unawaited(soundPreview.dispose());ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
   void message(String s){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
   String error(Object e)=>e is PlatformException ? (e.message??e.code):e.toString();
   Future<bool> confirmLeave({required bool replacing}) async {
@@ -414,14 +417,18 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     if(old==null||p==null||video==null||busy)return;
     final mode=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('تحلیل فیلم'),content:const Text('آفلاین: گفتار فارسی و سؤال و جواب، بدون API Key. آنلاین: روش قبلی همراه نمونه فریم‌ها.'),actions:[
       TextButton(onPressed:()=>Navigator.pop(ctx,'online'),child:const Text('آنلاین')),
-      FilledButton(onPressed:()=>Navigator.pop(ctx,'offline'),child:const Text('آفلاین')),
+      TextButton(onPressed:()=>Navigator.pop(ctx,'accurate'),child:const Text('آفلاین دقیق')),
+      FilledButton(onPressed:()=>Navigator.pop(ctx,'offline'),child:const Text('آفلاین سریع')),
     ]));
     if(!mounted||mode==null)return;
     if(mode=='online'){await analyzeOnline();return;}
     await p.pause();if(!mounted)return;
-    setState(()=>busy=true);
+    final stop=AiStop();
+    setState((){busy=true;aiStop=stop;aiElapsed=0;status='شروع تحلیل آفلاین…';});
+    aiElapsedTimer?.cancel();aiElapsedTimer=Timer.periodic(const Duration(seconds:1),(_){if(mounted)setState(()=>aiElapsed++);});
     try{
-      final result=await OfflineAi.analyze(video,duration,(s){if(mounted)setState(()=>status=s);});
+      final result=await OfflineAi.analyze(video,duration,(s){if(mounted&&!stop.stopped)setState(()=>status=s);},stop:stop,quick:mode!='accurate');
+      stop.check();aiElapsedTimer?.cancel();if(mounted)setState(()=>aiStop=null);
       if(!mounted||draft!=old)return;
       bool reviewing=true;
       final pairs=await Navigator.push<List<QaPair>>(context,MaterialPageRoute(builder:(_)=>QaReviewPage(result:result,duration:duration,listen:(a,b)async{
@@ -436,8 +443,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       reviewing=false;
       await p.pause();
       if(mounted&&pairs!=null&&draft==old){final next=buildQaTable(old,pairs,duration)..tableVisible=true;await p.seekTo(Duration.zero);resetClock(0);setState((){draft=next;selectedTrack=null;guide=false;editorTab=0;status='جدول سؤال و جواب آماده است';});}
-    }catch(e){if(mounted)message(error(e));}
-    finally{if(mounted)setState(()=>busy=false);}
+    }on AiCancelled{if(mounted)message('تحلیل متوقف شد؛ جدول قبلی حفظ شد');}catch(e){if(mounted)message(error(e));}
+    finally{aiElapsedTimer?.cancel();if(mounted)setState((){busy=false;aiStop=null;});}
   }
   Future<void> analyzeOnline() async {
     final key=await askKey();if(key==null||key.isEmpty||!mounted)return;
@@ -882,7 +889,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
-      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:'بازگشت به انتخاب فیلم',onPressed:busy?null:()=>unawaited(returnToVideoPicker()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.0',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:'بازگشت به انتخاب فیلم',onPressed:busy?null:()=>unawaited(returnToVideoPicker()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.1',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
@@ -911,7 +918,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         if(busy)const CircularProgressIndicator(),
       ])):Column(children:[
         if(busy)LinearProgressIndicator(value:exporting?progress:null),
-        if(busy&&!exporting)Text(status,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),
+        if(busy&&!exporting)Text(status,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),
+        if(aiStop!=null)Row(mainAxisAlignment:MainAxisAlignment.center,children:[Text('$aiElapsed ثانیه'),TextButton(onPressed:aiStop!.stopped?null:(){aiStop!.cancel();setState(()=>status='درخواست توقف؛ در حال آزادسازی موتور فعلی…');},child:const Text('توقف تحلیل'))]),
         if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
         Expanded(child:Column(children:[
           Expanded(child:Column(children:[
