@@ -17,7 +17,7 @@ final class TablePainter {
   boolean layer=alpha<1;if(layer)c.saveLayerAlpha(frame.left-2,frame.top-2,frame.right+2,frame.bottom+2,(int)Math.round(alpha*255));
   c.save();c.clipPath(clip);
   Paint p=new Paint(3);p.setColor(Color.argb((int)(255*m.opacity),14,35,41));c.drawRoundRect(frame,radius,radius,p);
-  if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold);
+  if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold,m.headerShadow);
   for(int r=0;r<=n;r++)for(int col=0;col<cols;col++){
    float l=x+w-(col+1)*cellW,t=y+titleH+r*cellH;
    p.setColor(r==0?Color.argb((int)(180*m.opacity),36,83,89):Color.TRANSPARENT);p.setStyle(Paint.Style.FILL);c.drawRect(l,t,l+cellW,t+cellH,p);
@@ -44,7 +44,8 @@ final class TablePainter {
   int color=header?m.headerColor:m.cellColor;double font=header?m.headerFontSize:m.cellFontSize;boolean bold=header?m.headerBold:m.cellBold;
   String animation=header?m.headerAnimation:m.animation;double seconds=header?m.headerAnimationDuration:m.animationDuration;
   double p=guide||animation.equals("none")?1:TableModel.clamp((time-cell.at)/seconds,0,1);float e=(float)(p*p*(3-2*p));
-  if(p>=1){label(c,cell.text,x,y,w,h,color,255,font,bold);return;}
+  TableModel.ShadowStyle shadow=header?m.headerShadow:m.cellShadow;
+  if(p>=1){label(c,cell.text,x,y,w,h,color,255,font,bold,shadow);return;}
   c.save();c.clipRect(x,y,x+w,y+h);
   switch(animation){
    case "zoom": c.scale(.65f+.35f*e,.65f+.35f*e,x+w/2,y+h/2);break;
@@ -52,9 +53,9 @@ final class TablePainter {
    case "right": c.translate(w*(1-e),0);break;
    case "wipe": c.clipRect(x+w*(1-e),y,x+w,y+h);break;
   }
-  label(c,cell.text,x,y,w,h,color,(animation.equals("wipe")||animation.equals("up")||animation.equals("right"))?255:Math.round(255*e),font,bold);c.restore();
+  label(c,cell.text,x,y,w,h,color,(animation.equals("wipe")||animation.equals("up")||animation.equals("right"))?255:Math.round(255*e),font,bold,shadow);c.restore();
  }
- static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha,double font,boolean bold){
+ static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha,double font,boolean bold,TableModel.ShadowStyle shadow){
   if(s==null||s.isEmpty()||w<=0||h<=0)return;
   TextPaint p=new TextPaint(3);p.setColor(color);p.setAlpha(alpha);
   p.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));
@@ -65,6 +66,23 @@ final class TablePainter {
    boolean fits=layout.getLineCount()>0&&layout.getLineEnd(layout.getLineCount()-1)>=s.length()&&layout.getEllipsisCount(layout.getLineCount()-1)==0&&layout.getHeight()<=h*.92f;
    if(fits||i==23)break;size*=.88f;
   }
-  c.save();c.clipRect(x,y,x+w,y+h);c.translate(x+(w-maxW)/2,y+(h-layout.getHeight())/2);layout.draw(c);c.restore();
+  c.save();c.clipRect(x,y,x+w,y+h);c.translate(x+(w-maxW)/2,y+(h-layout.getHeight())/2);
+  // Two passes also support a crisp (zero blur) shadow. Both passes
+  // use the fitted font size and identical Persian glyph layout.
+  if(shadow.enabled&&shadow.opacity>0&&alpha>0){
+   int shadowAlpha=(int)Math.round(alpha*shadow.opacity);
+   int shadowColor=(shadow.color&0x00ffffff)|(shadowAlpha<<24);
+   float unit=size/100f,dx=(float)shadow.dx*unit,dy=(float)shadow.dy*unit;
+   float blur=(float)shadow.blur*unit;
+   p.setColor(shadowColor);
+   if(blur>0){
+    // Android export uses a software bitmap canvas; a mask filter blurs
+    // only the shadow pass, leaving the foreground glyphs sharp.
+    p.setMaskFilter(new BlurMaskFilter(.57735f*blur+.5f,BlurMaskFilter.Blur.NORMAL));
+   }
+   c.save();c.translate(dx,dy);layout.draw(c);c.restore();
+   p.setMaskFilter(null);p.setColor(color);p.setAlpha(alpha);
+  }
+  layout.draw(c);c.restore();
  }
 }

@@ -14,6 +14,15 @@ import 'sound_preview.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
+List<Shadow> textShadows(TextShadowStyle style,double fontSize,{int alpha=255}) {
+  if(!style.enabled||style.opacity<=0||alpha<=0)return const [];
+  final unit=fontSize/100;
+  return [Shadow(
+    color:Color(style.color).withAlpha((alpha*style.opacity).round().clamp(0,255).toInt()),
+    offset:Offset(style.dx*unit,style.dy*unit),
+    blurRadius:style.blur*unit,
+  )];
+}
 class StudioApp extends StatelessWidget {
   const StudioApp({super.key});
   @override Widget build(BuildContext context) => MaterialApp(debugShowCheckedModeBanner:false, title:'جدول‌ساز خاتون', locale:const Locale('fa'), supportedLocales:const [Locale('fa'),Locale('en')],localizationsDelegates:GlobalMaterialLocalizations.delegates,theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff087e83))),home:const Editor());
@@ -40,7 +49,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.3.7'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.3.8'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -169,6 +178,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     final font=header?m.headerFontSize:m.cellFontSize;
     final color=header?m.headerColor:m.cellColor;
     final bold=header?m.headerBold:m.cellBold;
+    final shadow=header?m.headerShadow:m.cellShadow;
     final animation=header?m.headerAnimation:m.animation;
     final seconds=header?m.headerAnimationDuration:m.animationDuration;
     final sound=header?m.headerSound:m.sound;
@@ -181,7 +191,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       childrenPadding:const EdgeInsets.fromLTRB(16,0,16,12),
       children:[
         Container(width:double.infinity,padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:const Color(0xff17363c),borderRadius:BorderRadius.circular(8)),
-          child:Text(header?'عنوان ستون':'متن نمونه سلول',textAlign:TextAlign.center,style:TextStyle(color:Color(color),fontSize:10+font*.35,fontWeight:bold?FontWeight.bold:FontWeight.normal))),
+          child:Text(header?'عنوان ستون':'متن نمونه سلول',textAlign:TextAlign.center,style:TextStyle(color:Color(color),fontSize:10+font*.35,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,10+font*.35)))),
         slider('اندازه فونت $name (٪ ارتفاع خانه)',font,15,95,(v){if(header){m.headerFontSize=v;}else{m.cellFontSize=v;}}),
         const Text('برای متن طولانی، اندازه به‌صورت خودکار تا حد جا شدن در خانه کم می‌شود.'),
         SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('فونت ضخیم'),value:bold,onChanged:busy?null:(v)=>setState((){if(header){m.headerBold=v;}else{m.cellBold=v;}})),
@@ -191,6 +201,24 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
           return ChoiceChip(label:Text(colorNames[i]),avatar:CircleAvatar(backgroundColor:Color(v),radius:8),selected:color==v,
             onSelected:busy?null:(_)=>setState((){if(header){m.headerColor=v;}else{m.cellColor=v;}}));
         })),
+        const Divider(),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('سایه متن'),subtitle:const Text('سایه زیر نوشته برای خوانایی و برجستگی'),value:shadow.enabled,
+          onChanged:busy?null:(v)=>setState(()=>shadow.enabled=v)),
+        if(shadow.enabled)...[
+          const Align(alignment:AlignmentDirectional.centerStart,child:Text('رنگ سایه')),
+          Wrap(spacing:6,runSpacing:4,children:List.generate(shadowColors.length,(i){
+            final v=shadowColors[i];
+            const names=['مشکی','سفید','طلایی','سبز','آبی','قرمز','نارنجی'];
+            return ChoiceChip(label:Text(names[i]),avatar:CircleAvatar(backgroundColor:Color(v),radius:8),selected:shadow.color==v,
+              onSelected:busy?null:(_)=>setState(()=>shadow.color=v));
+          })),
+          slider('شدت سایه $name',shadow.opacity,0,1,(v)=>shadow.opacity=v),
+          slider('محوشدگی سایه $name (٪ فونت)',shadow.blur,0,40,(v)=>shadow.blur=v),
+          slider('فاصله افقی سایه $name (٪ فونت)',shadow.dx,-30,30,(v)=>shadow.dx=v),
+          slider('فاصله عمودی سایه $name (٪ فونت)',shadow.dy,-30,30,(v)=>shadow.dy=v),
+          TextButton(onPressed:busy?null:()=>setState((){shadow.color=0xff000000;shadow.opacity=.8;shadow.blur=12;shadow.dx=0;shadow.dy=9;}),child:const Text('بازنشانی تنظیمات سایه')),
+        ],
+        const Divider(),
         choice('انیمیشن $name',animation,{'none':'بدون انیمیشن','fade':'محو به داخل','zoom':'زوم نرم','up':'حرکت از پایین','right':'حرکت از راست','wipe':'باز شدن از راست'},(v){if(header){m.headerAnimation=v;}else{m.animation=v;}}),
         if(animation!='none')slider('مدت انیمیشن $name (ثانیه)',seconds,.1,2.5,(v){if(header){m.headerAnimationDuration=v;}else{m.animationDuration=v;}}),
         choice('افکت صوتی $name',sound,{'none':'بدون صدا','pop':'پاپ','click':'کلیک','chime':'زنگ کوتاه','whoosh':'ووش'},(v){if(header){m.headerSound=v;}else{m.sound=v;}}),
@@ -338,7 +366,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   }
   Widget slider(String label,double value,double min,double max,ValueChanged<double> onChange)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text('$label: ${value.toStringAsFixed(2)}'),Slider(value:bounded(value,min,max),min:min,max:max,onChanged:busy||max<=min?null:(v)=>setState(()=>onChange(v)))]);
   Widget count(String name,int value,int max,ValueChanged<int> update)=>Expanded(child:DropdownButtonFormField<int>(key:ValueKey('$name-$value'),initialValue:value,decoration:InputDecoration(labelText:name),items:List.generate(max,(i)=>DropdownMenuItem(value:i+1,child:Text('${i+1}'))),onChanged:busy?null:(v){if(v!=null)setState(()=>update(v));}));
-  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.3.7'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
+  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.3.8'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
       Row(children:[Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),const SizedBox(width:8),Expanded(child:OutlinedButton(onPressed:busy?null:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;});},child:const Text('جدول دستی جدید')))]),
       const SizedBox(height:10),Text('پیش‌نمایش • یک انگشت: جابه‌جایی | دو انگشت: حرکت و تغییر اندازه',style:Theme.of(context).textTheme.titleSmall),
       preview(p,m),
@@ -374,7 +402,7 @@ class OverlayPainter extends CustomPainter {
     final layer=alpha<1;
     if(layer)canvas.saveLayer(frame.inflate(2),Paint()..color=Color.fromARGB((255*alpha).round(),0,0,0));
     canvas.save();canvas.clipRRect(rr);canvas.drawRRect(rr,paint);
-    if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),Color(m.headerColor),m.headerFontSize,m.headerBold);
+    if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),Color(m.headerColor),m.headerFontSize,m.headerBold,m.headerShadow);
     for(var r=0;r<=m.rows.length;r++){
       for(var c=0;c<m.headers.length;c++){
         final rect=Rect.fromLTWH(x+w-(c+1)*cw,y+titleH+r*ch,cw,ch);
@@ -413,7 +441,8 @@ class OverlayPainter extends CustomPainter {
     final animation=header?m.headerAnimation:m.animation, seconds=header?m.headerAnimationDuration:m.animationDuration;
     final p=guide||animation=='none'?1.0:bounded((t-cell.at)/seconds,0,1);
     final ease=smoothProgress(p,1);
-    if(p>=1){label(canvas,cell.text,r,color,font,bold);return;}
+    final shadow=header?m.headerShadow:m.cellShadow;
+    if(p>=1){label(canvas,cell.text,r,color,font,bold,shadow);return;}
     canvas.save();canvas.clipRect(r);
     switch(animation){
       case 'zoom': canvas.translate(r.center.dx,r.center.dy);canvas.scale(.65+.35*ease);canvas.translate(-r.center.dx,-r.center.dy);break;
@@ -422,14 +451,14 @@ class OverlayPainter extends CustomPainter {
       case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*ease,r.top,r.right,r.bottom));break;
     }
     final alpha=['wipe','up','right'].contains(animation)?255:(255*ease).round();
-    label(canvas,cell.text,r,color.withAlpha(alpha),font,bold);canvas.restore();
+    label(canvas,cell.text,r,color.withAlpha(alpha),font,bold,shadow,alpha:alpha);canvas.restore();
   }
-  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold){
+  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold,TextShadowStyle shadow,{int alpha=255}){
     if(text.isEmpty||r.width<=0||r.height<=0)return;
     double size=(r.height*font/100).clamp(1.0,10000.0).toDouble();
     final tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');
     for(var i=0;i<24;i++){
-      tp.text=TextSpan(text:text,style:TextStyle(color:color,fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal));
+      tp.text=TextSpan(text:text,style:TextStyle(color:color,fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,size,alpha:alpha)));
       tp.layout(maxWidth:r.width*.94);
       if((!tp.didExceedMaxLines&&tp.height<=r.height*.92)||i==23)break;
       size*=.88;

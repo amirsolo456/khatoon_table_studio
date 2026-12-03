@@ -26,7 +26,37 @@ double easedUnit(double value) {
 }
 const revealSounds = ['none','pop','click','chime','whoosh'];
 const textColors = [0xffffd66a,0xffffffff,0xff000000,0xff66e6c0,0xff7dd3fc,0xffff8585,0xffffb86b];
+const shadowColors = [0xff000000,0xffffffff,0xffffd66a,0xff66e6c0,0xff7dd3fc,0xffff8585,0xffffb86b];
+/// Shadow offsets and blur are percentages of the actual fitted font size,
+/// so preview scaling and exported video resolution do not change the style.
+class TextShadowStyle {
+  bool enabled = false;
+  int color = 0xff000000;
+  double opacity = .8, blur = 12, dx = 0, dy = 9;
+  void normalize() {
+    if(!shadowColors.contains(color)) color=0xff000000;
+    opacity=bounded(opacity,0,1);
+    blur=bounded(blur,0,40);
+    dx=bounded(dx,-30,30);
+    dy=bounded(dy,-30,30);
+  }
+  factory TextShadowStyle.fromJson(dynamic value) {
+    final s=TextShadowStyle();
+    if(value is Map){
+      s.enabled=value['enabled']==true;
+      s.color=number(value['color'],0xff000000).toInt();
+      s.opacity=number(value['opacity'],.8);
+      s.blur=number(value['blur'],12);
+      s.dx=number(value['dx'],0);
+      s.dy=number(value['dy'],9);
+    }
+    s.normalize();return s;
+  }
+  TextShadowStyle();
+  Map<String,dynamic> toJson()=>{'enabled':enabled,'color':color,'opacity':opacity,'blur':blur,'dx':dx,'dy':dy};
+}
 class TableDraft {
+  TextShadowStyle headerShadow=TextShadowStyle(), cellShadow=TextShadowStyle();
   String tableEntryAnimation='fade', tableExitAnimation='fade';
   double tableEntryDuration=.4, tableExitDuration=.4;
   double timelineDuration;
@@ -141,6 +171,7 @@ class TableDraft {
     if (!revealSounds.contains(headerSound)) { headerSound = 'none'; }
     headerAnimationDuration = bounded(headerAnimationDuration,.1,2.5);
     headerSoundVolume = bounded(headerSoundVolume,0,1);
+    headerShadow.normalize();cellShadow.normalize();
     headerFontSize = bounded(headerFontSize,15,95);
     cellFontSize = bounded(cellFontSize,15,95);
     if (!textColors.contains(headerColor)) { headerColor = 0xffffd66a; }
@@ -183,9 +214,11 @@ class TableDraft {
     m.cellFontSize = number(j['cellFontSize'],40);
     m.headerColor = number(j['headerColor'],0xffffd66a).toInt();
     m.cellColor = number(j['cellColor'],0xffffffff).toInt();
+    m.headerShadow=TextShadowStyle.fromJson(j['headerShadow']);
+    m.cellShadow=TextShadowStyle.fromJson(j['cellShadow']);
     m.headerBold = j['headerBold'] != false;
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }

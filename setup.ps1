@@ -88,7 +88,7 @@ if (!$doc.SelectSingleNode('/manifest/uses-permission[@android:name="android.per
 }
 $doc.Save($manifest)
 Write-Host "Launcher: $before -> $bridgeActivity"
-Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.3.7)'
+Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.3.8)'
 Push-Location $root
 try {
     flutter pub get
