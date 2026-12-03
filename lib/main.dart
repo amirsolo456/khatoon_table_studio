@@ -14,6 +14,9 @@ import 'playback_clock.dart';
 import 'sound_preview.dart';
 import 'timeline.dart';
 import 'persian_fonts.dart';
+import 'offline_ai.dart';
+import 'offline_qa.dart';
+import 'qa_review.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
@@ -60,7 +63,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.5'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.6'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -313,6 +316,36 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     String key=''; return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('تحلیل هوشمند'),content:Column(mainAxisSize:MainAxisSize.min,children:[const Text('صدا و حداکثر چهار فریم نمونه به OpenAI ارسال می‌شود. کلید فقط برای همین درخواست استفاده می‌شود. API هزینه مستقل دارد.'),TextField(obscureText:true,textDirection:TextDirection.ltr,onChanged:(v)=>key=v,decoration:const InputDecoration(labelText:'API key'))]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,key.trim()),child:const Text('تحلیل'))]));
   }
   Future<void> analyze() async {
+    final old=draft,p=player,video=path;
+    if(old==null||p==null||video==null||busy)return;
+    final mode=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('تحلیل فیلم'),content:const Text('آفلاین: گفتار فارسی و سؤال و جواب، بدون API Key. آنلاین: روش قبلی همراه نمونه فریم‌ها.'),actions:[
+      TextButton(onPressed:()=>Navigator.pop(ctx,'online'),child:const Text('آنلاین')),
+      FilledButton(onPressed:()=>Navigator.pop(ctx,'offline'),child:const Text('آفلاین')),
+    ]));
+    if(!mounted||mode==null)return;
+    if(mode=='online'){await analyzeOnline();return;}
+    await p.pause();if(!mounted)return;
+    setState(()=>busy=true);
+    try{
+      final result=await OfflineAi.analyze(video,duration,(s){if(mounted)setState(()=>status=s);});
+      if(!mounted||draft!=old)return;
+      bool reviewing=true;
+      final pairs=await Navigator.push<List<QaPair>>(context,MaterialPageRoute(builder:(_)=>QaReviewPage(result:result,duration:duration,listen:(a,b)async{
+        await p.pause();await p.seekTo(Duration(microseconds:(a*1000000).round()));await p.play();
+        final deadline=Stopwatch()..start();
+        try{while(reviewing&&mounted&&p.value.isPlaying&&deadline.elapsedMilliseconds<((b-a)*1000+10000)){
+          await Future<void>.delayed(const Duration(milliseconds:80));
+          final position=await p.position;
+          if(position!=null&&position.inMicroseconds/1000000>=b)break;
+        }}finally{if(reviewing)await p.pause();}
+      })));
+      reviewing=false;
+      await p.pause();
+      if(mounted&&pairs!=null&&draft==old){final next=buildQaTable(old,pairs,duration);await p.seekTo(Duration.zero);resetClock(0);setState((){draft=next;selectedTrack=null;guide=false;editorTab=0;status='جدول سؤال و جواب آماده است';});}
+    }catch(e){if(mounted)message(error(e));}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> analyzeOnline() async {
     final key=await askKey();if(key==null||key.isEmpty||!mounted)return;
     await player!.pause();setState((){busy=true;status='در حال تحلیل گفتار و فریم‌ها…';});
     try{final result=await bridge.invokeMethod<String>('suggest',{'path':path,'key':key,'duration':duration});if(result==null)throw StateError('پاسخ خالی');
@@ -709,7 +742,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return Scaffold(
-      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.5',style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.6',style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
@@ -729,21 +762,27 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),
         FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),
         if(busy)const CircularProgressIndicator(),
-      ])):LayoutBuilder(builder:(ctx,b)=>Column(children:[
+      ])):Column(children:[
         if(busy)LinearProgressIndicator(value:exporting?progress:null),
+        if(busy&&!exporting)Text(status,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),
         if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
-        if(largePreview)Expanded(child:LayoutBuilder(builder:(ctx,space)=>preview(p,m,maxHeight:space.maxHeight)))
-        else preview(p,m,maxHeight:(b.maxHeight*.40).clamp(65.0,420.0).toDouble()),
-        SizedBox(height:42,child:playControls(p)),
-        if(!largePreview)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:IndexedStack(index:editorTab==0?0:1,children:[
-          TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
-            selected:selectedTrack,snapEnabled:timelineSnap,initialZoom:timelineZoom,onSnapChanged:(v)=>setState(()=>timelineSnap=v),onZoomChanged:(v)=>timelineZoom=v,
-            onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
-            onTrimStart:(){if(p.value.isPlaying)unawaited(p.pause().catchError((Object e){debugPrint('Pause: $e');}));}),
-          if(editorTab!=0)contextualSettings(m)else const SizedBox.shrink(),
-        ]))),
-        if(largePreview||editorTab==0)selectedToolbar(m),
-      ]))),
+        Expanded(child:Column(children:[
+          Expanded(child:Column(children:[
+            Expanded(child:LayoutBuilder(builder:(ctx,space)=>preview(p,m,maxHeight:space.maxHeight))),
+            SizedBox(height:42,child:playControls(p)),
+          ])),
+          if(!largePreview)Expanded(child:Column(children:[
+            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:IndexedStack(index:editorTab==0?0:1,children:[
+              TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
+                selected:selectedTrack,snapEnabled:timelineSnap,initialZoom:timelineZoom,onSnapChanged:(v)=>setState(()=>timelineSnap=v),onZoomChanged:(v)=>timelineZoom=v,
+                onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
+                onTrimStart:(){if(p.value.isPlaying)unawaited(p.pause().catchError((Object e){debugPrint('Pause: $e');}));}),
+              if(editorTab!=0)contextualSettings(m)else const SizedBox.shrink(),
+            ]))),
+            if(editorTab==0)selectedToolbar(m),
+          ]))else selectedToolbar(m),
+        ])),
+      ])),
     );
   }
 }

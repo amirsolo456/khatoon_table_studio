@@ -12,3 +12,7 @@ key.properties
 .env*
 *.mp4
 *.m4a
+
+/models/*.bin
+/models/*.gguf
+/models/*.part
