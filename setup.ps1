@@ -36,6 +36,7 @@ if ($activitySource -notmatch 'case "bridgeInfo"' -or $activitySource -notmatch 
 
 $kts = Join-Path $root 'android\app\build.gradle.kts'
 $groovy = Join-Path $root 'android\app\build.gradle'
+Copy-Item (Join-Path $root 'native\jni-keep.pro') -Destination (Join-Path $root 'android\app\khatoon-jni-keep.pro') -Force
 if (Test-Path $kts) {
     $g = [IO.File]::ReadAllText($kts)
     $g = $g -replace 'minSdk\s*=\s*[^\r\n]+', 'minSdk = 29'
@@ -53,6 +54,23 @@ dependencies {
 
 dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+}
+'@
+    }
+    # Disable R8 in the experimental release until both JNI engines have
+    # been device-tested. Preserve explicit keep rules for future shrinking.
+    if ($g -notmatch 'KHATOON_JNI_SAFE_RELEASE') {
+        $g += @'
+
+android {
+    buildTypes {
+        getByName("release") {
+            // KHATOON_JNI_SAFE_RELEASE
+            isMinifyEnabled = false
+            isShrinkResources = false
+            proguardFiles("khatoon-jni-keep.pro")
+        }
+    }
 }
 '@
     }
@@ -74,6 +92,21 @@ dependencies {
 
 dependencies {
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+}
+'@
+    }
+    if ($g -notmatch 'KHATOON_JNI_SAFE_RELEASE') {
+        $g += @'
+
+android {
+    buildTypes {
+        release {
+            // KHATOON_JNI_SAFE_RELEASE
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles 'khatoon-jni-keep.pro'
+        }
+    }
 }
 '@
     }
@@ -104,7 +137,8 @@ if (!$doc.SelectSingleNode('/manifest/uses-permission[@android:name="android.per
 }
 $doc.Save($manifest)
 Write-Host "Launcher: $before -> $bridgeActivity"
-Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.5.2)'
+Write-Host 'JNI compatibility: release minification and resource shrinking disabled; keep rules installed.'
+Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.5.3)'
 Push-Location $root
 try {
     flutter pub get
