@@ -20,6 +20,7 @@ import 'offline_ai.dart';
 import 'offline_qa.dart';
 import 'qa_review.dart';
 import 'spatial_editor.dart';
+import 'caption_text_page.dart';
 import 'spatial_caption.dart';
 import 'spatial_timeline.dart';
 import 'spatial_painter.dart';
@@ -76,7 +77,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.5.6'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.5.7'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -410,12 +411,13 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     final m=draft;if(m==null||busy)return;
     setState((){
       previewTouches.clear();dragTable=false;editingGesture=false;
-      m.spatial.ensureRegions(duration);captionMode=true;largePreview=false;editorTab=0;quickTransparency=false;guide=false;
+      if(m.spatial.cues.isNotEmpty)m.spatial.ensureRegions(duration);captionMode=true;largePreview=false;editorTab=0;quickTransparency=false;guide=false;
       final r=m.spatial.regionAt(time);selectedRegion=r==null?0:m.spatial.regions.indexOf(r);
     });
   }
   void splitCaptionRegion(){
     final m=draft;if(m==null||busy)return;
+    if(m.spatial.cues.isEmpty){message('ابتدا زیرنویس را بسازید.');return;}
     if(player?.value.isPlaying==true)unawaited(player!.pause());
     final t=time;
     if(!m.spatial.splitRegion(t,duration)){message('خط زمان را داخل بخش قرار دهید؛ هر بخش حداقل ۰٫۰۵ ثانیه است.');return;}
@@ -443,7 +445,9 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   }
   Future<void> editCaptionRegion(int index)async{
     final m=draft,p=player,video=path;
-    if(m==null||p==null||video==null||busy||index<0||index>=m.spatial.regions.length)return;
+    if(m==null||p==null||video==null||busy)return;
+    if(m.spatial.cues.isEmpty){message('ابتدا زیرنویس را بسازید.');return;}
+    if(index<0||index>=m.spatial.regions.length)return;
     final zone=m.spatial.regions[index];
     await p.pause();await soundPreview.stopAll();if(!mounted||draft!=m||player!=p)return;
     final t=time>=zone.start&&time<zone.end?time:(zone.start+zone.end)/2;
@@ -464,11 +468,22 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     if(m==null||p==null||video==null||busy||leavingProject)return;
     await p.pause();await soundPreview.stopAll();
     if(!mounted||draft!=m||player!=p)return;
-    final result=await Navigator.push<SpatialResult>(context,MaterialPageRoute(builder:(_)=>SpatialEditorPage(
-      initial:m.spatial,tableVisible:m.tableVisible,video:video,duration:duration,playhead:time,aspect:p.value.aspectRatio,
+    final result=await Navigator.push<CaptionTextResult>(context,MaterialPageRoute(builder:(_)=>CaptionTextPage(
+      initial:m.spatial,video:video,duration:duration,playhead:time,
     )));
     if(result==null||!mounted||draft!=m||player!=p)return;
-    setState((){m.spatial=result.track;m.tableVisible=result.tableVisible;guide=false;editorTab=0;if(!captionMode)selectedTrack=null;quickTransparency=false;if(captionMode){m.spatial.ensureRegions(duration);if(selectedRegion>=m.spatial.regions.length)selectedRegion=0;}});
+    setState((){
+      m.spatial=result.track;captionMode=true;guide=false;editorTab=0;quickTransparency=false;
+      if(m.spatial.cues.isNotEmpty){m.spatial.enabled=true;m.spatial.ensureRegions(duration);}
+      if(selectedRegion>=m.spatial.regions.length)selectedRegion=0;
+    });
+    if(m.spatial.cues.isNotEmpty){
+      final first=m.spatial.cues.first;
+      await timelineSeek(first.start+(first.end-first.start)/2);
+      if(!mounted||draft!=m)return;
+      setState((){final r=m.spatial.regionAt(time);selectedRegion=r==null?0:m.spatial.regions.indexOf(r);});
+      message(result.approximate?'متن بازیابی شد؛ زمان‌بندی تقریبی است. پیش از خروجی اصلاح کنید.':'زیرنویس روی فیلم قرار گرفت؛ اکنون نوار را تقسیم و محیط هر قسمت را تنظیم کنید.');
+    }
   }
   Future<void> analyze() async {
     final old=draft,p=player,video=path;
@@ -707,8 +722,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         TextButton(onPressed:busy?null:importVideo,child:const Text('فیلم جدید',style:TextStyle(fontSize:11))),
       ])),
       SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,children:[
+        toolbarTool(Icons.subtitles_outlined,m.spatial.cues.isEmpty?'ساخت زیرنویس':'گفتار و متن',()=>unawaited(openSpatialEditor())),
         toolbarTool(Icons.table_chart_outlined,'بازگشت جدول',()=>setState(()=>captionMode=false)),
-        toolbarTool(Icons.subtitles_outlined,'گفتار و متن',()=>unawaited(openSpatialEditor())),
         toolbarTool(Icons.content_cut,'تقسیم نوار',splitCaptionRegion),
         toolbarTool(Icons.crop_free,'محیط بخش',()=>unawaited(editCaptionRegion(selectedRegion))),
         toolbarTool(Icons.schedule,'مرز دقیق',()=>unawaited(editCaptionBoundary())),
@@ -967,7 +982,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
-      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:captionMode?'بازگشت به جدول':'بازگشت',onPressed:busy?null:()=>unawaited(editorBack()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.6',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:captionMode?'بازگشت به جدول':'بازگشت',onPressed:busy?null:()=>unawaited(editorBack()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.7',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
@@ -1005,8 +1020,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
             SizedBox(height:42,child:playControls(p)),
           ])),
           if(!largePreview)Expanded(child:Column(children:[
-            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:captionMode?SpatialTimeline(key:ObjectKey(m),track:m.spatial,duration:duration,clock:frameTime,selected:selectedRegion,disabled:busy,
-              onSelect:(i){setState(()=>selectedRegion=i);},onEdit:(i)=>unawaited(editCaptionRegion(i)),onSeek:(v)=>unawaited(timelineSeek(v))):IndexedStack(index:editorTab==0?0:1,children:[
+            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:captionMode?(m.spatial.cues.isEmpty?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Text('مرحله ۱: ساخت زیرنویس فارسی'),const SizedBox(height:8),FilledButton.icon(onPressed:busy?null:openSpatialEditor,icon:const Icon(Icons.subtitles),label:const Text('ساخت زیرنویس'))])):SpatialTimeline(key:ObjectKey(m),track:m.spatial,duration:duration,clock:frameTime,selected:selectedRegion,disabled:busy,
+              onSelect:(i){setState(()=>selectedRegion=i);},onEdit:(i)=>unawaited(editCaptionRegion(i)),onSeek:(v)=>unawaited(timelineSeek(v)))):IndexedStack(index:editorTab==0?0:1,children:[
               TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
                 selected:selectedTrack,snapEnabled:timelineSnap,initialZoom:timelineZoom,onSnapChanged:(v)=>setState(()=>timelineSnap=v),onZoomChanged:(v)=>timelineZoom=v,
                 onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),

@@ -43,24 +43,23 @@ class _SpatialTimelineState extends State<SpatialTimeline>{
      const labelWidth=68.0,ruler=30.0,lane=43.0;
      viewport=math.max(1.0,b.maxWidth-labelWidth);
      scale=math.max(viewport/math.max(.001,widget.duration),48*zoom);
-     final width=math.max(viewport,widget.duration*scale),height=ruler+3*lane;
+     final width=math.max(viewport,widget.duration*scale),height=ruler+2*lane;
      return SingleChildScrollView(child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
       SizedBox(width:labelWidth,child:Column(children:[
        const SizedBox(height:ruler,child:Center(child:Text('زمان',style:TextStyle(color:Colors.white70,fontSize:11)))),
-       for(final text in ['کل زیرنویس','محیط','گفتار'])Container(height:lane,alignment:Alignment.center,margin:const EdgeInsets.only(bottom:0),decoration:const BoxDecoration(border:Border(bottom:BorderSide(color:Colors.white12))),child:Text(text,style:const TextStyle(color:Colors.white70,fontSize:11))),
+       for(final text in ['زیرنویس','متن گفتار'])Container(height:lane,alignment:Alignment.center,margin:const EdgeInsets.only(bottom:0),decoration:const BoxDecoration(border:Border(bottom:BorderSide(color:Colors.white12))),child:Text(text,style:const TextStyle(color:Colors.white70,fontSize:11))),
       ])),
       SizedBox(width:viewport,child:SingleChildScrollView(controller:scroll,scrollDirection:Axis.horizontal,child:SizedBox(width:width,height:height,child:Stack(children:[
        Positioned.fill(child:CustomPaint(painter:_CaptionRuler(scale,widget.duration))),
        Positioned(left:0,right:0,top:0,height:ruler,child:GestureDetector(behavior:HitTestBehavior.opaque,onTapDown:widget.disabled?null:(e)=>seek(e.localPosition.dx))),
-       Positioned(left:0,top:ruler+4,width:widget.duration*scale,height:lane-8,child:GestureDetector(onTapDown:(e)=>seek(e.localPosition.dx),child:Container(alignment:Alignment.centerLeft,padding:const EdgeInsets.symmetric(horizontal:6),decoration:BoxDecoration(color:const Color(0xff087e83),borderRadius:BorderRadius.circular(4)),child:const Text('کل زیرنویس',style:TextStyle(color:Colors.white,fontSize:11))))),
        for(var i=0;i<widget.track.regions.length;i++)Positioned(
-        left:widget.track.regions[i].start*scale,top:ruler+lane+3,width:math.max(1.0,(widget.track.regions[i].end-widget.track.regions[i].start)*scale),height:lane-6,
+        left:widget.track.regions[i].start*scale,top:ruler+3,width:math.max(1.0,(widget.track.regions[i].end-widget.track.regions[i].start)*scale),height:lane-6,
         child:GestureDetector(onTap:widget.disabled?null:()=>widget.onSelect(i),onDoubleTap:widget.disabled?null:()=>widget.onEdit(i),child:Container(
          clipBehavior:Clip.hardEdge,alignment:Alignment.centerLeft,padding:const EdgeInsets.symmetric(horizontal:4),
-         decoration:BoxDecoration(color:const Color(0xffb67d29),border:Border.all(color:widget.selected==i?Colors.white:const Color(0xff171c27),width:widget.selected==i?2:1),borderRadius:BorderRadius.circular(4)),
-         child:Text((i+1).toString()+' • '+(surfaceLabels[widget.track.regions[i].placement?.type]??'پیش‌فرض'),maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11)),
+         decoration:BoxDecoration(color:const Color(0xff087e83),border:Border.all(color:widget.selected==i?Colors.white:const Color(0xff171c27),width:widget.selected==i?2:1),borderRadius:BorderRadius.circular(4)),
+         child:Text((i+1).toString()+' • '+(surfaceLabels[widget.track.regions[i].placement?.type]??'معمولی'),maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11)),
         ))),
-       for(final cue in widget.track.cues)Positioned(left:cue.start*scale,top:ruler+2*lane+4,width:math.max(1.0,(cue.end-cue.start)*scale),height:lane-8,child:GestureDetector(onTap:()=>seek(cue.start*scale),child:Container(clipBehavior:Clip.hardEdge,padding:const EdgeInsets.symmetric(horizontal:3),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:const Color(0xff3569a5),border:Border.all(color:const Color(0xff171c27)),borderRadius:BorderRadius.circular(3)),child:Text(cue.text,maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11))))),
+       for(final cue in widget.track.cues)Positioned(left:cue.start*scale,top:ruler+lane+4,width:math.max(1.0,(cue.end-cue.start)*scale),height:lane-8,child:GestureDetector(onTap:()=>seek(cue.start*scale),child:Container(clipBehavior:Clip.hardEdge,padding:const EdgeInsets.symmetric(horizontal:3),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:const Color(0xff3569a5),border:Border.all(color:const Color(0xff171c27)),borderRadius:BorderRadius.circular(3)),child:Text(cue.text,maxLines:1,overflow:TextOverflow.clip,style:const TextStyle(color:Colors.white,fontSize:11))))),
        ValueListenableBuilder<double>(valueListenable:widget.clock,builder:(_,t,__)=>Positioned(left:(t*scale).clamp(0.0,math.max(0.0,width-2)).toDouble(),top:0,bottom:0,width:2,child:const IgnorePointer(child:ColoredBox(color:Color(0xffff6d79))))),
       ])))),
      ]));
@@ -73,7 +72,7 @@ class _CaptionRuler extends CustomPainter{
  final double scale,duration;_CaptionRuler(this.scale,this.duration);
  @override void paint(Canvas canvas,Size size){
   final line=Paint()..color=Colors.white24..strokeWidth=1;
-  for(final y in [30.0,73.0,116.0,159.0])canvas.drawLine(Offset(0,y),Offset(size.width,y),line);
+  for(final y in [30.0,73.0,116.0])canvas.drawLine(Offset(0,y),Offset(size.width,y),line);
   double step=1;while(step*scale<48)step*=2;while(step*scale>140)step/=2;
   final count=math.min(10000,(duration/step).ceil());
   for(var i=0;i<=count;i++){final t=i*step,x=t*scale;if(x>size.width)break;

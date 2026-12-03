@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:whisper_ggml/whisper_ggml.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'offline_qa.dart';
+import 'caption_text.dart';
 import 'table_model.dart';
 
 class AiStop{
@@ -34,14 +35,14 @@ class OfflineAi {
     if(path==null||path.isEmpty)throw StateError('مسیر مدل در دسترس نیست');
     return path;
   }
-  static Future<List<SpeechSpan>> transcribe(String video,double duration,void Function(String) report,{AiStop? stop,SpeechQuality quality=SpeechQuality.small,bool wordTiming=true,String? vocabulary=livestockPrompt})async{
+  static Future<List<SpeechSpan>> transcribe(String video,double duration,void Function(String) report,{AiStop? stop,SpeechQuality quality=SpeechQuality.small,bool wordTiming=true,String? vocabulary=livestockPrompt,void Function()? onApproximate})async{
     stop?.check();
     if(_speechActive||_languageActive)throw StateError('موتور گفتار یا مدل زبانی هنوز مشغول است؛ پس از آزادسازی دوباره امتحان کنید.');
     _speechActive=true;
-    try{return await _transcribe(video,duration,report,stop:stop,quality:quality,wordTiming:wordTiming,vocabulary:vocabulary);}
+    try{return await _transcribe(video,duration,report,stop:stop,quality:quality,wordTiming:wordTiming,vocabulary:vocabulary,onApproximate:onApproximate);}
     finally{_speechActive=false;}
   }
-  static Future<List<SpeechSpan>> _transcribe(String video,double duration,void Function(String) report,{AiStop? stop,required SpeechQuality quality,required bool wordTiming,String? vocabulary})async{
+  static Future<List<SpeechSpan>> _transcribe(String video,double duration,void Function(String) report,{AiStop? stop,required SpeechQuality quality,required bool wordTiming,String? vocabulary,void Function()? onApproximate})async{
     stop?.check();
     if(duration<=0||duration>180)throw StateError('نسخه آزمایشی: فیلم حداکثر سه دقیقه');
     final dir=await directory();
@@ -59,7 +60,7 @@ class OfflineAi {
       stop?.check();report('بارگذاری Whisper '+(medium?'Medium':'Small')+'؛ تشخیص گفتار فارسی…');
       final r=await Whisper(model:medium?WhisperModel.medium:WhisperModel.small).transcribe(
         transcribeRequest:TranscribeRequest(audio:source.path,language:'fa',threads:4,isTranslate:false,isNoTimestamps:false,splitOnWord:wordTiming,keepModelLoaded:false,suppressNonSpeechTokens:true,initialPrompt:vocabulary==null||vocabulary.trim().isEmpty?null:vocabulary.trim()),
-        modelPath:speechFile.path,onProgress:(p){if(stop?.stopped!=true)report('Whisper '+(medium?'Medium':'Small')+' • تشخیص گفتار فارسی: $p٪');});
+        modelPath:speechFile.path);
       stop?.check();
       for(final s in r.segments??[]){
         final a=bounded(s.fromTs.inMicroseconds/1000000+offset,0,duration),b=bounded(s.toTs.inMicroseconds/1000000+offset,a,duration);
@@ -67,6 +68,10 @@ class OfflineAi {
         if(b>a&&text.isNotEmpty)speech.add(SpeechSpan(a,b,text));
       }
       speech.sort((a,b)=>a.start.compareTo(b.start));
+      if(speech.isEmpty&&onApproximate!=null&&normalizePersianSpeech(r.text).isNotEmpty){
+        speech.addAll(approximateSpeech(normalizePersianSpeech(r.text),offset,duration));
+        if(speech.isNotEmpty)onApproximate();
+      }
     }finally{
       for(final file in [source,File('${source.path}.wav')]){try{if(await file.exists())await file.delete();}catch(_){}}
     }
