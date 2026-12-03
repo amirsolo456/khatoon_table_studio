@@ -13,6 +13,7 @@ import 'table_model.dart';
 import 'playback_clock.dart';
 import 'sound_preview.dart';
 import 'sound_catalog.dart';
+import 'table_color_picker.dart';
 import 'timeline.dart';
 import 'persian_fonts.dart';
 import 'offline_ai.dart';
@@ -64,7 +65,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.7'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.8'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -504,6 +505,25 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       if(header){m.headerSound=kind;m.headerSoundVolume=volume;}else{m.sound=kind;m.soundVolume=volume;}
     });
   }
+  Future<void> editTableColor({required bool lines}) async{
+    final m=draft;if(m==null||busy)return;
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    final initial=lines?m.lineColorOverride:m.backgroundColorOverride;
+    final preset=lines?m.design.line:m.design.background;
+    final wasGuide=guide;
+    setState(()=>guide=true);
+    final result=await showModalBottomSheet<TableColorResult>(
+      context:context,isScrollControlled:true,useSafeArea:true,
+      builder:(_)=>TableColorPicker(lines:lines,initial:initial,preset:preset,
+        preview:(value){
+          if(!mounted||draft!=m)return;
+          setState((){if(lines){m.lineColorOverride=value;}else{m.backgroundColorOverride=value;}});
+        }),
+    );
+    if(!mounted||draft!=m)return;
+    setState((){if(lines){m.lineColorOverride=result==null?initial:result.color;}else{m.backgroundColorOverride=result==null?initial:result.color;}guide=result==null?wasGuide:true;});
+  }
   void openTransparency(){
     final p=player;if(p?.value.isPlaying==true)unawaited(p!.pause().catchError((Object e){debugPrint('Pause: $e');}));
     setState((){quickTransparency=true;guide=true;});
@@ -533,6 +553,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         if(id.isTable)...[
           tool(Icons.aspect_ratio,'ابعاد جدول',()=>unawaited(tableAppearance())),
           tool(Icons.grid_view,'استایل جدول',()=>unawaited(designGallery())),
+          tool(Icons.palette_outlined,'رنگ خطوط',()=>unawaited(editTableColor(lines:true))),
+          tool(Icons.format_color_fill,'رنگ زمینه',()=>unawaited(editTableColor(lines:false))),
           tool(Icons.opacity,'شفافیت',openTransparency),
           tool(Icons.title,'عنوان کلی',()=>unawaited(editTrackText(id))),
           tool(Icons.open_with,'موقعیت',()=>setState((){largePreview=true;guide=true;})),
@@ -743,6 +765,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       else ...[
         OutlinedButton(onPressed:busy?null:tableAppearance,child:const Text('ابعاد، سطر و ستون')),
         OutlinedButton(onPressed:busy?null:designGallery,child:const Text('گالری طرح‌ها')),
+        OutlinedButton(onPressed:busy?null:()=>editTableColor(lines:true),child:const Text('رنگ خطوط جدول')),
+        OutlinedButton(onPressed:busy?null:()=>editTableColor(lines:false),child:const Text('رنگ پس‌زمینه جدول')),
         OutlinedButton(onPressed:busy?null:()=>editTrackText(const TrackId(-1,0)),child:const Text('عنوان کلی')),
         OutlinedButton(onPressed:busy?null:()=>openSettingsPanel(1),child:const Text('زمان‌بندی کل جدول')),
         OutlinedButton(onPressed:busy?null:()=>openSettingsPanel(2),child:const Text('استایل گروه سرستون‌ها')),
@@ -753,7 +777,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return Scaffold(
-      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.7',style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.8',style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
@@ -811,7 +835,7 @@ class OverlayPainter extends CustomPainter {
     final titleH=m.title.isEmpty||!m.showTitle?0.0:h/(m.rows.length+2),ch=(h-titleH)/(m.rows.length+1),cw=w/m.headers.length;
     final frame=Rect.fromLTWH(x,y,w,h);
     final rr=RRect.fromRectAndRadius(frame,Radius.circular((w<h?w:h)*m.cornerRadius));
-    final paint=Paint()..color=Color(design.background).withAlpha((255*m.opacity).round());
+    final paint=Paint()..color=Color(m.backgroundColor).withAlpha((255*m.opacity).round());
     const gold=Color(0xffffd66a);
     final alpha=tableAlpha(m.tableEntryAnimation,motion.entry)*tableAlpha(m.tableExitAnimation,motion.exit);
     if(alpha<=0)return;
@@ -827,8 +851,8 @@ class OverlayPainter extends CustomPainter {
     for(var r=0;r<=m.rows.length;r++){
       for(var c=0;c<m.headers.length;c++){
         final rect=Rect.fromLTWH(x+w-(c+1)*cw,y+titleH+r*ch,cw,ch);
-        if(r==0&&design.grid!='none'&&design.grid!='body')canvas.drawRect(rect,Paint()..color=Color(design.headerBackground).withAlpha((180*m.opacity).round()));
-        final grid=Paint()..color=Color(design.line)..style=PaintingStyle.stroke..strokeWidth=(s.width*.0014).clamp(.5,100).toDouble();
+        if(r==0&&design.grid!='none'&&design.grid!='body')canvas.drawRect(rect,Paint()..color=Color(m.tableHeaderBackground).withAlpha((180*m.opacity).round()));
+        final grid=Paint()..color=Color(m.lineColor)..style=PaintingStyle.stroke..strokeWidth=(s.width*.0014).clamp(.5,100).toDouble();
         if(design.grid=='full'||(design.grid=='body'&&r>0))canvas.drawRect(rect,grid);
         if(design.grid=='inner'&&c>0)canvas.drawLine(rect.topRight,rect.bottomRight,grid);
         if((design.grid=='inner'||design.grid=='horizontal')&&r>0&&c==0)canvas.drawLine(Offset(x,rect.top),Offset(x+w,rect.top),grid);
@@ -836,7 +860,7 @@ class OverlayPainter extends CustomPainter {
       }
     }
     canvas.restore();
-    final outline=Paint()..color=(guide?gold:Color(design.line))..strokeWidth=(guide?2.0:(s.width*.0014).clamp(.5,100).toDouble())..style=PaintingStyle.stroke;
+    final outline=Paint()..color=(guide?gold:Color(m.lineColor))..strokeWidth=(guide?2.0:(s.width*.0014).clamp(.5,100).toDouble())..style=PaintingStyle.stroke;
     if(guide||design.grid=='full'||design.grid=='outline')canvas.drawRRect(rr,outline);
     if(layer)canvas.restore();
     canvas.restore();

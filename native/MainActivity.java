@@ -38,7 +38,7 @@ public class MainActivity extends FlutterActivity {
   new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"ir.khatoon/table").setMethodCallHandler((call,result)->{
    try {
     switch(call.method){
-     case "bridgeInfo": result.success("0.4.7");break;
+     case "bridgeInfo": result.success("0.4.8");break;
      case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");previewPlayer.request(sound,volume.doubleValue(),result);break;}
      case "offlineModelDir": {File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");File dir=new File(storage,"models");if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cannot create model directory");result.success(dir.getAbsolutePath());break;}
      case "offlineAudio": {String path=call.argument("path");new Thread(()->{try{Uri uri=Uri.fromFile(new File(path));double offset=AiEngine.audioOffset(getApplicationContext(),uri);File file=AiEngine.audio(getApplicationContext(),uri);java.util.Map<String,Object> data=new java.util.HashMap<>();data.put("path",file.getAbsolutePath());data.put("offset",offset);runOnUiThread(()->result.success(data));}catch(Exception e){runOnUiThread(()->result.error("AUDIO",message(e),null));}}).start();break;}

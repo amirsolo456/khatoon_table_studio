@@ -138,6 +138,11 @@ const tableDesigns=[
 TableDesign designById(String id)=>tableDesigns.firstWhere((d)=>d.id==id,orElse:()=>tableDesigns.first);
 class TableDraft {
  String designId='classic';
+ int? backgroundColorOverride,lineColorOverride;
+ int get backgroundColor=>backgroundColorOverride??design.background;
+ int get tableHeaderBackground=>backgroundColorOverride??design.headerBackground;
+ int get lineColor=>lineColorOverride??design.line;
+ static int? readTableColor(dynamic value)=>value is int&&value>=0&&value<=0xffffffff?(0xff000000|(value&0xffffff)):null;
  bool? showTitleOverride;
  bool get showTitle=>showTitleOverride??design.showTitle;
  double get transparency=>1-opacity;
@@ -146,7 +151,7 @@ class TableDraft {
  TableDesign get design=>designById(designId);
  void applyDesign(String id){
   final p=designById(id);
-  designId=p.id;showTitleOverride=null;opacity=p.opacity;cornerRadius=p.radius;headerColor=p.headerText;cellColor=p.cellText;
+  designId=p.id;showTitleOverride=null;backgroundColorOverride=null;lineColorOverride=null;opacity=p.opacity;cornerRadius=p.radius;headerColor=p.headerText;cellColor=p.cellText;
  }
  TextShadowStyle trackShadow(TrackId id)=>textClip(id).shadow??(id.isHeader?headerShadow:cellShadow);
   TextShadowStyle headerShadow=TextShadowStyle(), cellShadow=TextShadowStyle();
@@ -296,6 +301,8 @@ class TableDraft {
     w = bounded(w, .15, 1); h = bounded(h, .08, 1);
     x = bounded(x, 0, 1-w); y = bounded(y, 0, 1-h);
     designId=design.id;
+    backgroundColorOverride=readTableColor(backgroundColorOverride);
+    lineColorOverride=readTableColor(lineColorOverride);
     opacity = bounded(opacity, 0, 1);
     animationDuration = bounded(animationDuration, .1, 2.5);
     cornerRadius = bounded(cornerRadius, 0, .45);
@@ -323,6 +330,8 @@ class TableDraft {
     final m = TableDraft(duration, rowCount: math.max(1, rs.length), columnCount: math.max(1, hs.length));
     m.designId=designById(j['designId']?.toString()??'classic').id;
     m.showTitleOverride=j['showTitleOverride'] is bool?j['showTitleOverride'] as bool:null;
+    m.backgroundColorOverride=readTableColor(j['backgroundColorOverride']);
+    m.lineColorOverride=readTableColor(j['lineColorOverride']);
     m.title = j['title']?.toString() ?? ''; m.reason = j['reason']?.toString() ?? ''; m.needed = j['needed'] != false;
     m.start = number(j['start'], 0); m.end = number(j['end'], duration);
     m.x = number(j['x'], .05); m.y = number(j['y'], .12); m.w = number(j['w'], .9); m.h = number(j['h'], .35); m.opacity = number(j['opacity'], .82);
@@ -361,5 +370,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontFamily':headerFontFamily,'cellFontFamily':cellFontFamily,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'designId':designId,'showTitleOverride':showTitleOverride,'backgroundColorOverride':backgroundColorOverride,'lineColorOverride':lineColorOverride,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontFamily':headerFontFamily,'cellFontFamily':cellFontFamily,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headerShadow':headerShadow.toJson(),'cellShadow':cellShadow.toJson(),'headers':headers,'headerTimes':headerTimes,'headerClips':headerClips.map((c)=>c.toJson()).toList(),'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }
