@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'offline_ai.dart';
 import 'spatial_caption.dart';
 import 'spatial_painter.dart';
+import 'spatial_corners.dart';
 import 'persian_fonts.dart';
 
 class SpatialResult{
@@ -30,9 +31,10 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   int visionEpoch=0,elapsed=0;
   Timer? visionTimer;
   String status='',scene='unknown';
+  int? tablePixels,maskPixels;
   List<SurfacePlacement> candidates=[];
   SpatialCue? selected;
-  bool individual=false;
+  bool individual=false,showSurfaces=true;
   double skew=0,taper=0;
   static const _bridge=MethodChannel('ir.khatoon/table');
   @override void initState(){
@@ -66,7 +68,7 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   Future<void> loadFrame({bool analyze=false,bool detailed=false})async{
     if(busy)return;
     final epoch=++visionEpoch;
-    setState((){busy=true;vision=true;status=analyze?'تحلیل آفلاین محیط…':'خواندن فریم…';candidates=[];scene='unknown';});
+    setState((){busy=true;vision=true;status=analyze?'تحلیل آفلاین محیط…':'خواندن فریم…';candidates=[];scene='unknown';tablePixels=null;maskPixels=null;});
     startVisionClock();
     try{
       final r=await _bridge.invokeMapMethod<String,dynamic>('sceneInspect',{'path':widget.video,'time':frameTime,'analyze':analyze,'detailed':detailed}).timeout(Duration(seconds:analyze?(detailed?125:60):20));
@@ -76,7 +78,9 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
         frame=r['frame'] as Uint8List;aspect=(r['aspect'] as num?)?.toDouble()??aspect;
         candidates=(r['candidates'] as List? ?? []).whereType<Map>().map(SurfacePlacement.fromJson).where((p)=>p.type!='manual').toList();
         scene=r['scene']?.toString()??'unknown';
-        status=analyze?(candidates.isEmpty?'سطح مناسب پیدا نشد؛ دستی تنظیم کنید.':'یک سطح پیشنهادی را انتخاب کنید.'):'';
+        tablePixels=(r['tablePixels'] as num?)?.toInt();maskPixels=(r['maskPixels'] as num?)?.toInt();
+        if(analyze)showSurfaces=true;
+        status=analyze?(candidates.isEmpty?'سطح مطمئن پیدا نشد؛ چهار گوشه را روی سطح واقعی تنظیم کنید.':'سطح پیشنهادی را از روی تصویر یا فهرست انتخاب کنید.') :'';
       });
     }on TimeoutException{if(mounted&&epoch==visionEpoch){cancelVision();setState(()=>status='مهلت تحلیل پایان یافت؛ تنظیم دستی در دسترس است.');}}
     catch(e){if(mounted&&epoch==visionEpoch)setState(()=>status='$e');}
@@ -104,7 +108,7 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   }
   Future<void> scanVideo()async{
     if(busy||track.cues.isEmpty)return;
-    String surface='wall';
+    String surface=candidates.any((p)=>p.type=='table')?'table':placement.type=='manual'?'table':placement.type;
     final chosen=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
       title:const Text('اسنپ چندفریمی'),
       content:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -145,9 +149,15 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
         }
         individual=selected?.placement!=null;
         busy=false;vision=false;scanning=false;
-        status='اسنپ $applied از ${ordered.length} زیرنویس؛ ${stopScan?'متوقف شد.':'بخش‌های بررسی‌نشده حفظ شدند.'}${failure==null?'':'\n$failure'}';
+        status='اسنپ $applied از ${ordered.length} زیرنویس؛ ${stopScan?'متوقف شد.':'بخش‌های بررسی‌نشده حفظ شدند. برای دیدن پیشنهادهای فریم فعلی، تحلیل سریع را بزنید.'}${failure==null?'':'\n$failure'}';
       });}
     }
+  }
+  Future<void> editCorners()async{
+    final image=frame;if(image==null||busy)return;
+    final result=await Navigator.push<SurfacePlacement>(context,MaterialPageRoute(builder:(_)=>SpatialCornersPage(
+      image:image,aspect:aspect,initial:placement,track:track,text:example.text)));
+    if(mounted&&result!=null){setPlacement(result);setState(()=>showSurfaces=false);}
   }
   void select(SpatialCue cue){
     setState((){selected=cue;individual=cue.placement!=null;frameTime=(cue.start+cue.end)/2;skew=0;taper=0;});
@@ -190,6 +200,10 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
         Expanded(flex:4,child:Center(child:AspectRatio(aspectRatio:aspect>0?aspect:1,child:ClipRect(child:Stack(fit:StackFit.expand,children:[
           if(frame!=null)Image.memory(frame!,fit:BoxFit.fill,gaplessPlayback:true)else const ColoredBox(color:Colors.black26),
           CustomPaint(painter:SpatialPreviewPainter(track,example)),
+          if(showSurfaces&&candidates.isNotEmpty)LayoutBuilder(builder:(ctx,limits)=>GestureDetector(behavior:HitTestBehavior.translucent,onTapUp:busy?null:(e){
+            final x=e.localPosition.dx/limits.maxWidth,y=e.localPosition.dy/limits.maxHeight;
+            for(final p in candidates.reversed){if(surfaceContains(p,x,y)){setPlacement(p);break;}}
+          },child:CustomPaint(painter:SurfaceGuidePainter(candidates)))),
         ]))))),
         if(busy)const LinearProgressIndicator(),
         if(vision)Row(mainAxisAlignment:MainAxisAlignment.center,children:[Text('$elapsed ثانیه'),TextButton(onPressed:cancelVision,child:const Text('توقف تحلیل'))]),
@@ -206,10 +220,13 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
           SwitchListTile(dense:true,value:individual,title:const Text('جایگاه مستقل زیرنویس انتخاب‌شده'),onChanged:busy||selected==null?null:(v)=>setState((){
             individual=v;if(v){selected!.placement??=track.placement;}else{selected!.placement=null;}
           })),
+          if(tablePixels!=null&&maskPixels!=null&&maskPixels!>0)Text('پیکسل‌های تشخیص‌داده‌شده به‌عنوان میز: '+(100*tablePixels!/maskPixels!).toStringAsFixed(1)+'٪ از فریم',style:const TextStyle(fontSize:11)),
           Wrap(spacing:6,runSpacing:6,children:[
-            for(final candidate in candidates)ActionChip(avatar:const Icon(Icons.auto_awesome,size:16),label:Text(surfaceLabels[candidate.type]??candidate.type),onPressed:busy?null:()=>setPlacement(candidate)),
+            for(final candidate in candidates)ActionChip(avatar:const Icon(Icons.auto_awesome,size:16),label:Text('${surfaceLabels[candidate.type]??candidate.type}${candidate.edgeFit?' • لبه‌ها':''}'),onPressed:busy?null:()=>setPlacement(candidate)),
             ActionChip(label:const Text('جایگاه دستی'),onPressed:busy?null:()=>setPlacement(SurfacePlacement.manual())),
           ]),
+          OutlinedButton.icon(onPressed:busy||frame==null?null:editCorners,icon:const Icon(Icons.crop_free),label:const Text('خواباندن متن روی سطح • تنظیم ۴ گوشه')),
+          if(candidates.isNotEmpty)SwitchListTile(dense:true,value:showSurfaces,onChanged:busy?null:(v)=>setState(()=>showSurfaces=v),title:const Text('نمایش خطوط سطوح پیشنهادی')),
           OutlinedButton.icon(onPressed:busy||track.cues.isEmpty?null:scanVideo,icon:const Icon(Icons.center_focus_strong),label:const Text('اسنپ چندفریمی')),
           const Text('زاویه پیشنهادی بر اساس فریم مرجع است؛ اسنپ چندفریمی جایگاه نزدیک فریم‌های تحلیل‌شده را تنظیم می‌کند، نه رهگیری پیوسته.',style:TextStyle(fontSize:11)),
           DropdownButtonFormField<String>(key:ValueKey(track.style),initialValue:track.style,decoration:const InputDecoration(labelText:'استایل نوشته'),items:spatialStyles.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:busy?null:(v){if(v!=null)setState(()=>track.style=v);}),

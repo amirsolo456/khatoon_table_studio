@@ -43,12 +43,13 @@ final class SceneVision {
    checkCancelled();stage="segmentation";Log.i("KhatoonVision","Segmentation start");
    int[] labels=segment(b,seg);
    checkCancelled();Log.i("KhatoonVision","Segmentation done");
-   float[] distances=new float[GRID*GRID];
+   float[] distances=null;
    if(detailed){stage="depth";Log.i("KhatoonVision","Depth start");distances=depth(b,depth);Log.i("KhatoonVision","Depth done");}
    checkCancelled();stage="geometry";
-   result.put("candidates",suggest(b,labels,distances));
-   int sky=0,indoor=0,ground=0;
-   for(int label:labels){if(label==2)sky++;if(label==3||label==5)indoor++;if(isGround(label))ground++;}
+   result.put("candidates",suggest(b,labels,distances));checkCancelled();
+   int sky=0,indoor=0,ground=0,table=0;
+   for(int label:labels){if(label==2)sky++;if(label==3||label==5)indoor++;if(SurfaceGeometry.table(label))table++;if(isGround(label))ground++;}
+   result.put("tablePixels",table);result.put("maskPixels",GRID*GRID);
    result.put("scene",sky>GRID*GRID*.025?"outdoor":indoor>GRID*GRID*.12?"indoor":ground>GRID*GRID*.20?"outdoor":"unknown");
    return result;
   }finally{b.recycle();}
@@ -105,9 +106,10 @@ final class SceneVision {
       OrtSession.Result result=runBounded(session,Collections.singletonMap(session.getInputNames().iterator().next(),input),Collections.singletonMap(session.getOutputNames().iterator().next(),output),45)){
    int[] labels=new int[GRID*GRID];Arrays.fill(labels,-1);
    for(int y=0;y<GRID;y++)for(int x=0;x<GRID;x++){
-    int p=image.y(y,n)*n+image.x(x,n),best=-1;float top=-Float.MAX_VALUE,second=-Float.MAX_VALUE;
-    for(int c=0;c<150;c++){float v=scores.get(c*plane+p);if(v>top){second=top;top=v;best=c;}else if(v>second)second=v;}
-    if(Float.isFinite(top)&&top-second>.15f)labels[y*GRID+x]=best;
+    int p=image.y(y,n)*n+image.x(x,n),best=-1,runner=-1;float top=-Float.MAX_VALUE,second=-Float.MAX_VALUE;
+    for(int c=0;c<150;c++){float v=scores.get(c*plane+p);if(v>top){second=top;runner=best;top=v;best=c;}else if(v>second){second=v;runner=c;}}
+    boolean sameSurface=SurfaceGeometry.table(best)&&SurfaceGeometry.table(runner)||SurfaceGeometry.ground(best)&&SurfaceGeometry.ground(runner)||(best==0||best==1)&&(runner==0||runner==1);
+    if(Float.isFinite(top)&&(top-second>.15f||sameSurface))labels[y*GRID+x]=best;
    }
    return labels;
   }
@@ -127,8 +129,8 @@ final class SceneVision {
    float range=Math.max(1e-6f,hi-lo);for(int i=0;i<map.length;i++)map[i]=(map[i]-lo)/range;return map;
   }
  }
- static boolean isGround(int label){return label==3||label==6||label==9||label==11||label==13||label==29||label==46||label==52;}
- static boolean matches(int label,String type){switch(type){case "wall":return label==0||label==1;case "ground":return isGround(label);case "sky":return label==2;default:return false;}}
+ static boolean isGround(int label){return SurfaceGeometry.ground(label);}
+ static boolean matches(int label,String type){switch(type){case "wall":return label==0||label==1;case "ground":return isGround(label);case "sky":return label==2;case "table":return SurfaceGeometry.table(label);default:return false;}}
  static double clamp(double x,double lo,double hi){return Math.max(lo,Math.min(hi,x));}
  static int count(int[] labels,String type,int x,int y,int w,int h){
   int yes=0;for(int j=y;j<y+h;j++)for(int i=x;i<x+w;i++)if(matches(labels[j*GRID+i],type))yes++;
@@ -178,7 +180,20 @@ final class SceneVision {
  static List<Map<String,Object>> suggest(Bitmap b,int[] labels,float[] depth){
   List<Map<String,Object>> out=new ArrayList<>();
   double aspect=b.getWidth()/(double)b.getHeight();
-  for(String type:new String[]{"wall","ground","sky"}){
+  Bitmap image=Bitmap.createScaledBitmap(b,SurfaceGeometry.N,SurfaceGeometry.N,true);
+  int[] pixels=new int[SurfaceGeometry.N*SurfaceGeometry.N];image.getPixels(pixels,0,SurfaceGeometry.N,0,0,SurfaceGeometry.N,SurfaceGeometry.N);if(image!=b)image.recycle();
+  for(int i=0;i<pixels.length;i++)pixels[i]=(int)gray(pixels[i]);
+  for(String type:new String[]{"table","wall","ground","sky"}){
+   if(cancelled)break;
+   if(!type.equals("sky")){
+    SurfaceGeometry.Fit fit=SurfaceGeometry.find(pixels,labels,depth,type,aspect);
+    if(fit!=null){
+     ArrayList<Double> quad=new ArrayList<>();for(double v:fit.q)quad.add(v);
+     Map<String,Object> item=new HashMap<>();item.put("type",type);item.put("quad",quad);item.put("score",clamp(fit.coverage,0,1));item.put("edgeFit",fit.edges);
+     out.add(item);continue;
+    }
+    if(type.equals("table"))continue;
+   }
    // Find a sufficiently wide, almost entirely target-class region.
    // Candidate sizing respects screen aspect and leaves a safety margin.
    double best=-1;int bx=0,by=0,bw=0,bh=0;
@@ -187,7 +202,7 @@ final class SceneVision {
      double coverage=count(labels,type,x,y,w,h)/(double)(w*h);
      if(coverage<.90)continue;
      double avg=0,variance=0;
-     for(int j=y;j<y+h;j+=2)for(int i=x;i<x+w;i+=2){double v=depth[j*GRID+i];avg+=v;variance+=v*v;}
+     for(int j=y;j<y+h;j+=2)for(int i=x;i<x+w;i+=2){double v=depth==null?0:depth[j*GRID+i];avg+=v;variance+=v*v;}
      int samples=((w+1)/2)*((h+1)/2);avg/=samples;variance=Math.max(0,variance/samples-avg*avg);
      double score=coverage+.25*w/GRID-.35*Math.sqrt(variance)-.18*avg;
      if(score>best){best=score;bx=x;by=y;bw=w;bh=h;}

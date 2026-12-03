@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'offline_qa.dart';
 
 const spatialStyles={'clean':'نوشته سینمایی','spray':'اسپری روی سطح','paint':'رنگ روی دیوار','chalk':'گچ روی سطح','shadow':'برجسته با سایه'};
-const surfaceLabels={'wall':'دیوار / ساختمان','ground':'زمین / کف','sky':'آسمان','manual':'دستی'};
+const surfaceLabels={'table':'سطح میز / پیشخوان','wall':'دیوار / ساختمان','ground':'زمین / کف','sky':'آسمان','manual':'دستی'};
 double _num(dynamic x,double fallback)=>x is num&&x.isFinite?x.toDouble():fallback;
 double _clamp(double x,double a,double b)=>x.clamp(a,b).toDouble();
 
@@ -13,13 +13,14 @@ class SurfacePlacement{
   final String type;
   final List<double> quad;
   final double score;
-  SurfacePlacement(this.type,List<double> quad,{this.score=0}):quad=List.unmodifiable(quad);
+  final bool edgeFit;
+  SurfacePlacement(this.type,List<double> quad,{this.score=0,this.edgeFit=false}):quad=List.unmodifiable(quad);
   factory SurfacePlacement.manual({double x=.14,double y=.72,double w=.72,double h=.11})=>SurfacePlacement('manual',[x,y,x+w,y,x+w,y+h,x,y+h]);
   factory SurfacePlacement.fromJson(Map j){
     final raw=j['quad'];
     final q=raw is List&&raw.length==8?raw.map((v)=>_clamp(_num(v,0),0,1)).toList():<double>[];
     if(!validQuad(q))return SurfacePlacement.manual();
-    return SurfacePlacement(surfaceLabels.containsKey(j['type'])?j['type'] as String:'manual',q,score:_clamp(_num(j['score'],0),0,1));
+    return SurfacePlacement(surfaceLabels.containsKey(j['type'])?j['type'] as String:'manual',q,score:_clamp(_num(j['score'],0),0,1),edgeFit:j['edgeFit']==true);
   }
   static bool validQuad(List<double> q){
     if(q.length!=8||q.any((v)=>!v.isFinite||v<0||v>1))return false;
@@ -29,7 +30,12 @@ class SurfacePlacement{
     }
     return true;
   }
-  Map<String,dynamic> toJson()=>{'type':type,'quad':quad,'score':score};
+  Map<String,dynamic> toJson()=>{'type':type,'quad':quad,'score':score,'edgeFit':edgeFit};
+  SurfacePlacement moveCorner(int index,double x,double y){
+    if(index<0||index>3)return this;
+    final q=[...quad];q[index*2]=_clamp(x,.005,.995);q[index*2+1]=_clamp(y,.005,.995);
+    return validQuad(q)?SurfacePlacement('manual',q):this;
+  }
   double get x=>[quad[0],quad[2],quad[4],quad[6]].reduce(math.min);
   double get y=>[quad[1],quad[3],quad[5],quad[7]].reduce(math.min);
   double get width=>[quad[0],quad[2],quad[4],quad[6]].reduce(math.max)-x;
