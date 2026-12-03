@@ -29,12 +29,14 @@ public class MainActivity extends FlutterActivity {
  private MethodChannel.Result pending;
  private File temp, soundBed;
  private boolean saving;
+ private SoundEffects.PreviewPlayer previewPlayer;
  @Override public void configureFlutterEngine(@NonNull FlutterEngine engine){
   super.configureFlutterEngine(engine);
+  previewPlayer=new SoundEffects.PreviewPlayer(getCacheDir());previewPlayer.preload();
   new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"ir.khatoon/table").setMethodCallHandler((call,result)->{
    try {
     switch(call.method){
-     case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");SoundEffects.preview(sound,volume.doubleValue());result.success(null);break;}
+     case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");previewPlayer.request(sound,volume.doubleValue(),result);break;}
      case "suggest": {String path=call.argument("path"),key=call.argument("key");Number dur=call.argument("duration");new Thread(()->{try{String json=AiEngine.suggest(getApplicationContext(),Uri.fromFile(new File(path)),key,dur.doubleValue()).toString();runOnUiThread(()->result.success(json));}catch(Exception e){runOnUiThread(()->result.error("AI",message(e),null));}}).start();break;}
      case "export": {if(pending!=null){result.error("BUSY","خروجی دیگری در حال اجرا است",null);break;}String path=call.argument("path"),json=call.argument("table");Number dur=call.argument("duration");startExport(path,TableModel.from(new JSONObject(json),dur.doubleValue()),result);break;}
      case "progress": {if(saving){result.success(100);break;}ProgressHolder holder=new ProgressHolder();result.success(transformer!=null&&transformer.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE?holder.progress:-1);break;}
@@ -70,5 +72,5 @@ public class MainActivity extends FlutterActivity {
  static boolean changed(double a,double b,TableModel m){if(b<a||(a<m.start)!=(b<m.start)||(a>m.end)!=(b>m.end))return true;if(b<m.start||b>m.end)return false;for(int i=0;i<m.headers.size();i++){double at=m.headerTimes.get(i);if(!m.headers.get(i).trim().isEmpty()&&((a<at)!=(b<at)||(!m.animation.equals("none")&&b>=at&&a<at+m.animationDuration)))return true;}for(java.util.ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell c:row)if((a<c.at)!=(b<c.at)||(!m.animation.equals("none")&&b>=c.at&&a<c.at+m.animationDuration))return true;return false;}
  private String saveGallery(File file)throws IOException{ContentValues v=new ContentValues();String name="Khatoon-"+System.currentTimeMillis()+".mp4";v.put(MediaStore.Video.Media.DISPLAY_NAME,name);v.put(MediaStore.Video.Media.MIME_TYPE,"video/mp4");v.put(MediaStore.Video.Media.RELATIVE_PATH,"Movies/Khatoon");v.put(MediaStore.Video.Media.IS_PENDING,1);Uri uri=getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,v);if(uri==null)throw new IOException("گالری در دسترس نیست");try{try(InputStream in=new FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("خطای ذخیره فایل");byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}v.clear();v.put(MediaStore.Video.Media.IS_PENDING,0);getContentResolver().update(uri,v,null,null);return "Movies/Khatoon/"+name;}catch(IOException|RuntimeException e){getContentResolver().delete(uri,null,null);throw e;}}
  private void finish(String location,String error){MethodChannel.Result r=pending;pending=null;transformer=null;saving=false;if(temp!=null)temp.delete();temp=null;if(soundBed!=null)soundBed.delete();soundBed=null;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);if(r!=null){if(error==null)r.success(location);else r.error("EXPORT",error,null);}}
- @Override protected void onDestroy(){if(transformer!=null&&!saving){transformer.cancel();finish(null,"Activity closed");}super.onDestroy();}
+ @Override protected void onDestroy(){if(previewPlayer!=null){previewPlayer.close();previewPlayer=null;}if(transformer!=null&&!saving){transformer.cancel();finish(null,"Activity closed");}super.onDestroy();}
 }

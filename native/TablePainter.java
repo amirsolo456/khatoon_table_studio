@@ -21,16 +21,16 @@ final class TablePainter {
   c.restore();p.setColor(guide?GOLD:GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(guide?Math.max(2,width*.004f):Math.max(1,width*.0014f));c.drawRoundRect(frame,radius,radius,p);
  }
  static void reveal(Canvas c,TableModel m,TableModel.Cell cell,double time,float x,float y,float w,float h,boolean guide,int color){
-  double p=guide||m.animation.equals("none")?1:TableModel.clamp((time-cell.at)/m.animationDuration,0,1);float e=(float)(1-Math.pow(1-p,3));
+  double p=guide||m.animation.equals("none")?1:TableModel.clamp((time-cell.at)/m.animationDuration,0,1);float e=(float)(p*p*(3-2*p));
   if(p>=1){label(c,cell.text,x,y,w,h,color,255);return;}
   c.save();c.clipRect(x,y,x+w,y+h);
   switch(m.animation){
    case "zoom": c.scale(.65f+.35f*e,.65f+.35f*e,x+w/2,y+h/2);break;
-   case "up": c.translate(0,h*.55f*(1-e));break;
-   case "right": c.translate(w*.65f*(1-e),0);break;
+   case "up": c.translate(0,h*(1-e));break;
+   case "right": c.translate(w*(1-e),0);break;
    case "wipe": c.clipRect(x+w*(1-e),y,x+w,y+h);break;
   }
-  label(c,cell.text,x,y,w,h,color,m.animation.equals("wipe")?255:Math.round(255*e));c.restore();
+  label(c,cell.text,x,y,w,h,color,(m.animation.equals("wipe")||m.animation.equals("up")||m.animation.equals("right"))?255:Math.round(255*e));c.restore();
  }
  static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha){if(s==null||s.isEmpty()||w<5||h<5)return;TextPaint p=new TextPaint(3);p.setColor(color);p.setAlpha(alpha);p.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));float size=Math.max(6,Math.min(h*.45f,w*.21f));int maxW=Math.max(1,(int)(w*.94f));StaticLayout layout=null;for(int i=0;i<8;i++){p.setTextSize(size);layout=StaticLayout.Builder.obtain(s,0,s.length(),p,maxW).setAlignment(Layout.Alignment.ALIGN_CENTER).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL).setIncludePad(false).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build();if(layout.getHeight()<=h*.92f)break;size*=.82f;}c.save();c.clipRect(x,y,x+w,y+h);c.translate(x+(w-maxW)/2,y+(h-layout.getHeight())/2);layout.draw(c);c.restore();}
 }

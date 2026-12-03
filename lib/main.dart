@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 import 'table_model.dart';
+import 'playback_clock.dart';
 
 void main() => runApp(const StudioApp());
 const bridge = MethodChannel('ir.khatoon/table');
@@ -16,25 +18,78 @@ class StudioApp extends StatelessWidget {
   @override Widget build(BuildContext context) => MaterialApp(debugShowCheckedModeBanner:false, title:'جدول‌ساز خاتون', locale:const Locale('fa'), supportedLocales:const [Locale('fa'),Locale('en')],localizationsDelegates:GlobalMaterialLocalizations.delegates,theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff087e83))),home:const Editor());
 }
 class Editor extends StatefulWidget { const Editor({super.key}); @override State<Editor> createState()=>_EditorState(); }
-class _EditorState extends State<Editor> {
+class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   VideoPlayerController? player; String? path; TableDraft? draft;
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
   int? previewPointer;
-  bool dragTable=false, seeking=false, wasPlaying=false;
+  bool dragTable=false, seeking=false;
   double lastSoundTime=-1;
-  Future<void> playEffect() async {
+  final frameTime=ValueNotifier<double>(0);
+  final playbackClock=PlaybackClock();
+  final monotonic=Stopwatch()..start();
+  late final Ticker frameTicker;
+  bool clockRunning=false,positionRequest=false;
+  int clockEpoch=0;
+  double lastPoll=-1;
+  double get now=>monotonic.elapsedMicroseconds/1000000;
+  @override void initState(){super.initState();frameTicker=createTicker(onVideoFrame);}
+  void resetClock(double position){
+    clockEpoch++;positionRequest=false;lastPoll=-1;
+    playbackClock.reset(position,now);frameTime.value=position;lastSoundTime=position-.001;
+  }
+  void syncPlayback(){
+    final p=player;if(p==null)return;
+    final v=p.value;
+    final running=v.isPlaying&&!v.isBuffering&&!seeking;
+    if(running&&!clockRunning){
+      clockRunning=true;resetClock(v.position.inMicroseconds/1000000);frameTicker.start();
+    }else if(!running&&clockRunning){
+      clockRunning=false;clockEpoch++;positionRequest=false;frameTicker.stop();
+      if(!seeking&&!v.isBuffering){frameTime.value=v.position.inMicroseconds/1000000;}
+    }else if(!running&&!seeking&&!v.isBuffering){frameTime.value=v.position.inMicroseconds/1000000;}
+  }
+  void onVideoFrame(Duration elapsed){
+    final p=player;if(p==null||!clockRunning||seeking)return;
+    final n=now;
+    if(!positionRequest&&n-lastPoll>=.07){
+      positionRequest=true;lastPoll=n;final epoch=clockEpoch;
+      unawaited(pollPosition(p,epoch,n));
+    }
+    frameTime.value=playbackClock.frame(n,duration);
+    soundTick();
+  }
+  Future<void> pollPosition(VideoPlayerController p,int epoch,double requestedAt) async {
+    try{
+      final value=await p.position;
+      if(!mounted||epoch!=clockEpoch||!clockRunning||p!=player||value==null)return;
+      // A late sample is not a reliable clock anchor.
+      if(now-requestedAt<=.15)playbackClock.observe(value.inMicroseconds/1000000,now);
+    }catch(e){debugPrint('Position sample: $e');}
+    finally{if(epoch==clockEpoch)positionRequest=false;}
+  }
+  Future<void> seekPreview(double seconds,{required bool finish}) async {
+    final p=player;if(p==null)return;
+    frameTime.value=seconds;
+    await p.seekTo(Duration(microseconds:(seconds*1000000).round()));
+    if(finish&&mounted&&p==player){seeking=false;resetClock(seconds);syncPlayback();}
+  }
+  Future<void> playEffect({bool manual=false}) async {
     final m=draft;
-    if(m==null||m.sound=='none'||m.soundVolume<=0)return;
-    try{await bridge.invokeMethod('previewSound',{'sound':m.sound,'volume':m.soundVolume});}catch(e){debugPrint('Sound preview: '+error(e));}
+    if(m==null||m.sound=='none')return;
+    if(m.soundVolume<=0){if(manual)message('بلندی افکت صدا صفر است.');return;}
+    try{
+      if(manual&&player?.value.isPlaying==true)await player!.pause();
+      await bridge.invokeMethod('previewSound',{'sound':m.sound,'volume':m.soundVolume}).timeout(const Duration(seconds:5));
+    }catch(e){debugPrint('Sound preview: '+error(e));if(manual)message('خطای پخش افکت: '+error(e));}
   }
   void soundTick(){
     final p=player,m=draft;
     if(p==null||m==null)return;
-    final t=time, playing=p.value.isPlaying;
-    if(!playing||busy||seeking||guide){lastSoundTime=t;wasPlaying=false;return;}
-    final prev=wasPlaying?lastSoundTime:t-.001;
-    lastSoundTime=t;wasPlaying=true;
+    final t=frameTime.value, playing=p.value.isPlaying;
+    if(!playing||busy||seeking||guide){lastSoundTime=t;return;}
+    final prev=lastSoundTime<0?t-.001:lastSoundTime;
+    lastSoundTime=t;
     if(t<prev||t-prev>1||m.sound=='none')return;
     if(m.revealTimes.any((at)=>at>=m.start&&at<=m.end&&at>prev&&at<=t)){
       unawaited(playEffect());
@@ -63,15 +118,15 @@ class _EditorState extends State<Editor> {
       onPointerUp:releasePreview,onPointerCancel:releasePreview,
       child:RawGestureDetector(behavior:HitTestBehavior.opaque,
         gestures:busy?{}:{EagerGestureRecognizer:GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(()=>EagerGestureRecognizer(),(r){})},
-        child:ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Stack(fit:StackFit.expand,children:[
-          VideoPlayer(p),CustomPaint(painter:OverlayPainter(m,v.position.inMilliseconds/1000,guide)),
-        ])),
+        child:Stack(fit:StackFit.expand,children:[
+          VideoPlayer(p),RepaintBoundary(child:CustomPaint(painter:OverlayPainter(m,0,guide,frameClock:frameTime))),
+        ]),
       ),
     ))),
   ));
   double get duration => (player?.value.duration.inMilliseconds??0)/1000;
-  double get time => (player?.value.position.inMilliseconds??0)/1000;
-  @override void dispose(){ticker?.cancel();player?.removeListener(soundTick);player?.dispose();super.dispose();}
+  double get time => frameTime.value;
+  @override void dispose(){clockEpoch++;clockRunning=false;frameTicker.dispose();ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
   void message(String s){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
   String error(Object e)=>e is PlatformException ? (e.message??e.code):e.toString();
   Future<void> importVideo() async {
@@ -79,8 +134,8 @@ class _EditorState extends State<Editor> {
     try { final file=await ImagePicker().pickVideo(source:ImageSource.gallery); if(file==null)return;
       candidate=VideoPlayerController.file(File(file.path)); await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
-      if(!mounted)return; final old=player;old?.removeListener(soundTick);
-      setState((){player=candidate;path=file.path;draft=TableDraft(duration);guide=true;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;lastSoundTime=-1;wasPlaying=false;player!.addListener(soundTick);await old?.dispose();
+      if(!mounted)return; final old=player;old?.removeListener(syncPlayback);if(clockRunning){frameTicker.stop();clockRunning=false;}resetClock(0);
+      setState((){player=candidate;path=file.path;draft=TableDraft(duration);guide=true;status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';});candidate=null;player!.addListener(syncPlayback);syncPlayback();await old?.dispose();
     } catch(e){message(error(e));} finally{await candidate?.dispose();if(mounted)setState(()=>busy=false);}
   }
   Future<String?> askKey() async {
@@ -143,23 +198,25 @@ class _EditorState extends State<Editor> {
       Row(children:[Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),const SizedBox(width:8),Expanded(child:OutlinedButton(onPressed:busy?null:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;});},child:const Text('جدول دستی جدید')))]),
       const SizedBox(height:10),Text('پیش‌نمایش • برای جابه‌جایی، جدول را بکشید',style:Theme.of(context).textTheme.titleSmall),
       preview(p,m),
-      ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Row(children:[IconButton(onPressed:busy?null:()async{if(v.isPlaying){await p.pause();}else{setState(()=>guide=false);if(time>=duration-.03)await p.seekTo(Duration.zero);lastSoundTime=time-.001;wasPlaying=true;await p.play();}},icon:Icon(v.isPlaying?Icons.pause:Icons.play_arrow)),Expanded(child:Slider(min:0,max:duration,value:bounded(v.position.inMilliseconds/1000,0,duration),onChangeStart:busy?null:(_){seeking=true;},onChangeEnd:busy?null:(s)async{await p.seekTo(Duration(milliseconds:(s*1000).round()));lastSoundTime=s;wasPlaying=p.value.isPlaying;seeking=false;},onChanged:busy?null:(s)=>p.seekTo(Duration(milliseconds:(s*1000).round())))),Text('${(v.position.inMilliseconds/1000).toStringAsFixed(1)} / ${duration.toStringAsFixed(1)}',textDirection:TextDirection.ltr) ])),
+      ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Row(children:[IconButton(onPressed:busy?null:()async{if(v.isPlaying){await p.pause();}else{setState(()=>guide=false);if(time>=duration-.03){await p.seekTo(Duration.zero);resetClock(0);}lastSoundTime=time-.001;await p.play();}},icon:Icon(v.isPlaying?Icons.pause:Icons.play_arrow)),Expanded(child:Slider(min:0,max:duration,value:bounded(v.position.inMilliseconds/1000,0,duration),onChangeStart:busy?null:(_){seeking=true;syncPlayback();},onChangeEnd:busy?null:(s)=>seekPreview(s,finish:true),onChanged:busy?null:(s)=>seekPreview(s,finish:false))),Text('${(v.position.inMilliseconds/1000).toStringAsFixed(1)} / ${duration.toStringAsFixed(1)}',textDirection:TextDirection.ltr) ])),
       SwitchListTile(value:guide,onChanged:busy?null:(v)=>setState(()=>guide=v),title:const Text('راهنمای موقعیت (نمایش کادر و همه متن‌ها)')),
       const Divider(),Text('ساختار جدول',style:Theme.of(context).textTheme.titleLarge),Row(children:[count('سطر داده',m.rows.length,10,(n)=>m.resize(n,m.headers.length)),const SizedBox(width:12),count('ستون',m.headers.length,5,(n)=>m.resize(m.rows.length,n))]),TextFormField(key:ObjectKey(m),initialValue:m.title,enabled:!busy,onChanged:(v)=>setState(()=>m.title=v),decoration:const InputDecoration(labelText:'عنوان کلی جدول (اختیاری)')),
       slider('عرض نسبی',m.w,.15,1,(v){m.w=v;m.normalize(duration);}),slider('ارتفاع نسبی',m.h,.08,1,(v){m.h=v;m.normalize(duration);}),slider('شفافیت پس‌زمینه',m.opacity,.1,1,(v)=>m.opacity=v),slider('شروع جدول (ثانیه)',m.start,0,m.end,(v){m.start=v;m.normalize(duration);}),slider('پایان جدول (ثانیه)',m.end,m.start,duration,(v){m.end=v;m.normalize(duration);}),
       const Divider(),Text('ظاهر و افکت جدول',style:Theme.of(context).textTheme.titleLarge),
       choice('انیمیشن نمایش متن',m.animation,{'none':'بدون انیمیشن','fade':'محو به داخل','zoom':'زوم نرم','up':'حرکت از پایین','right':'حرکت از راست','wipe':'باز شدن از راست'},(v)=>m.animation=v),
-      if(m.animation!='none')slider('مدت انیمیشن (ثانیه)',m.animationDuration,.1,1.5,(v)=>m.animationDuration=v),
+      if(m.animation!='none')slider('مدت انیمیشن (ثانیه)',m.animationDuration,.1,2.5,(v)=>m.animationDuration=v),
       slider('گردی گوشه‌ها (صفر = تیز)',m.cornerRadius,0,.45,(v)=>m.cornerRadius=v),
       choice('افکت صوتی نمایش متن',m.sound,{'none':'بدون صدا','pop':'پاپ','click':'کلیک','chime':'زنگ کوتاه','whoosh':'ووش'},(v)=>m.sound=v),
       if(m.sound!='none')...[
         slider('بلندی افکت صدا',m.soundVolume,0,1,(v)=>m.soundVolume=v),
-        OutlinedButton.icon(onPressed:busy?null:playEffect,icon:const Icon(Icons.volume_up),label:const Text('شنیدن نمونه صدا')),
+        OutlinedButton.icon(onPressed:busy?null:()=>playEffect(manual:true),icon:const Icon(Icons.volume_up),label:const Text('شنیدن نمونه صدا')),
       ],
       const Divider(),Text('خانه‌ها و زمان نمایش',style:Theme.of(context).textTheme.titleLarge),const Text('برای زمان‌بندی عنوان یا سلول، روی آن بزنید. علامت ↳ یعنی زمان سلول تابع عنوان ستون است.'),SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columnSpacing:12,columns:List.generate(m.headers.length,(c)=>DataColumn(label:InkWell(onTap:busy?null:()=>editCell(0,c),child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(m.headers[c].isEmpty?'عنوان ${c+1}':m.headers[c]),Text('${m.headerTimes[c].toStringAsFixed(2)}s',style:Theme.of(context).textTheme.labelSmall,textDirection:TextDirection.ltr)])))),rows:List.generate(m.rows.length,(r)=>DataRow(cells:List.generate(m.headers.length,(c){final cell=m.rows[r][c];return DataCell(SizedBox(width:100,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Text(cell.text.isEmpty?'—':cell.text,maxLines:1,overflow:TextOverflow.ellipsis),Text('${cell.at.toStringAsFixed(2)}s ${cell.followsHeader?"↳":""}',style:Theme.of(context).textTheme.labelSmall,textDirection:TextDirection.ltr)])),onTap:busy?null:()=>editCell(r+1,c));}))))),const SizedBox(height:20),FilledButton.icon(onPressed:busy?null:export,icon:const Icon(Icons.save_alt),label:const Text('خروجی MP4 به گالری'))] )));}
 }
 class OverlayPainter extends CustomPainter {
-  final TableDraft m;final double t;final bool guide;OverlayPainter(this.m,this.t,this.guide);
+  final TableDraft m;final double initialTime;final bool guide;final ValueNotifier<double>? frameClock;
+  OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock}):super(repaint:frameClock);
+  double get t=>frameClock?.value??initialTime;
   @override void paint(Canvas canvas,Size s){
     if(!guide&&(t<m.start||t>m.end))return;
     final x=m.x*s.width,y=m.y*s.height,w=m.w*s.width,h=m.h*s.height;
@@ -185,16 +242,16 @@ class OverlayPainter extends CustomPainter {
   }
   void reveal(Canvas canvas,TableCellData cell,Rect r,[Color color=Colors.white]){
     final p=guide||m.animation=='none'?1.0:bounded((t-cell.at)/m.animationDuration,0,1);
-    final ease=1-(1-p)*(1-p)*(1-p);
+    final ease=smoothProgress(p,1);
     if(p>=1){label(canvas,cell.text,r,color);return;}
     canvas.save();canvas.clipRect(r);
     switch(m.animation){
       case 'zoom': canvas.translate(r.center.dx,r.center.dy);canvas.scale(.65+.35*ease);canvas.translate(-r.center.dx,-r.center.dy);break;
-      case 'up':canvas.translate(0,r.height*.55*(1-ease));break;
-      case 'right':canvas.translate(r.width*.65*(1-ease),0);break;
+      case 'up':canvas.translate(0,remainingPixels(r.height,p,1));break;
+      case 'right':canvas.translate(remainingPixels(r.width,p,1),0);break;
       case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*ease,r.top,r.right,r.bottom));break;
     }
-    final alpha=m.animation=='wipe'?255:(255*ease).round();
+    final alpha=['wipe','up','right'].contains(m.animation)?255:(255*ease).round();
     label(canvas,cell.text,r,color.withAlpha(alpha));canvas.restore();
   }
   void label(Canvas canvas,String text,Rect r,Color color){if(text.isEmpty)return;double size=(r.height*.45).clamp(3,r.width*.21>3?r.width*.21:3).toDouble();TextPainter tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');for(var i=0;i<8;i++){tp.text=TextSpan(text:text,style:TextStyle(color:color,fontSize:size,fontWeight:FontWeight.bold));tp.layout(maxWidth:r.width*.94);if(tp.height<=r.height*.92)break;size*=.82;}canvas.save();canvas.clipRect(r);tp.paint(canvas,Offset(r.left+(r.width-tp.width)/2,r.top+(r.height-tp.height)/2));canvas.restore();tp.dispose();}
