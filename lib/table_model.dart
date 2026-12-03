@@ -245,18 +245,22 @@ class TableDraft {
   bool trackAudible(TrackId id)=>trackText(id).trim().isNotEmpty&&trackStart(id)<math.min(trackEnd(id),end)&&trackStart(id)>=start;
   /// Start trims disconnect a cell from its header; end trims disconnect
   /// from the table end. A reset in the dialog restores inheritance.
-  void setTrackBoundary(TrackId id,bool entry,double value){
-    final minSpan=math.min(.05,timelineDuration);
+  ({double min,double max}) trackBoundaryRange(TrackId id,bool entry){
+    final minSpan=math.min(.001,timelineDuration);
     if(entry){
       final lo=id.isTable?0.0:start;
-      final hi=math.max(lo,trackEnd(id)-minSpan);
-      final v=bounded(value,lo,hi);
+      return (min:lo,max:math.max(lo,trackEnd(id)-minSpan));
+    }
+    return (min:math.min(timelineDuration,trackStart(id)+minSpan),max:timelineDuration);
+  }
+  void setTrackBoundary(TrackId id,bool entry,double value){
+    final range=trackBoundaryRange(id,entry);
+    final v=bounded(value,range.min,range.max);
+    if(entry){
       if(id.isTable){start=v;normalize(timelineDuration);}
       else if(id.isHeader){setHeaderTime(id.col,v);}
       else{rows[id.row-1][id.col].at=v;}
     }else{
-      final lo=math.min(timelineDuration,trackStart(id)+minSpan);
-      final v=bounded(value,lo,timelineDuration);
       if(id.isTable){end=v;normalize(timelineDuration);}
       else{textClip(id).end=v;}
     }

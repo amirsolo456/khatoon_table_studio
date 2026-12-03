@@ -37,6 +37,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
   int editorTab=0,shapeRevision=0;
+  bool timelineSnap=true;
+  double timelineZoom=52;
   TrackId? selectedTrack;
   bool largePreview=false,quickTransparency=false;
   bool timelineSeekRunning=false;
@@ -58,7 +60,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.3'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.4'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -559,8 +561,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:(){
         final v=parseTime(raw);
-        final lo=entry?(id.isTable?0.0:m.start):mathMin(duration,start+.05);
-        final hi=entry?(end-.05).clamp(lo,duration).toDouble():duration;
+        final range=m.trackBoundaryRange(id,entry);
+        final lo=range.min,hi=range.max;
         if(!inheritTime&&(v==null||!v.isFinite||v<lo||v>hi)){local(()=>invalid='زمان خارج از محدوده نوار است');return;}
         Navigator.pop(ctx,true);
       },child:const Text('ذخیره'))],
@@ -577,7 +579,6 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       }else{final target=clip!;target.exitAnimation=animation;target.exitDuration=seconds;}
     });
   }
-  double mathMin(double a,double b)=>a<b?a:b;
   void trimTrack(TrackId id,bool entry,double value){
     final m=draft;if(m==null||busy)return;
     setState(()=>m.setTrackBoundary(id,entry,value));
@@ -682,7 +683,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return Scaffold(
-      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.3'),actions:[
+      appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.4.4'),actions:[
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),
       ]),
@@ -709,7 +710,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         if(!largePreview)Expanded(child:editorTab==1?editorSettings(m):Padding(padding:const EdgeInsets.fromLTRB(8,3,8,6),child:Column(children:[
           Row(children:[count('سطر',m.rows.length,10,(n)=>unawaited(changeShape(n,m.headers.length))),const SizedBox(width:8),count('ستون',m.headers.length,5,(n)=>unawaited(changeShape(m.rows.length,n)))]),
           Expanded(child:TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
-            selected:selectedTrack,onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
+            selected:selectedTrack,snapEnabled:timelineSnap,initialZoom:timelineZoom,onSnapChanged:(v)=>setState(()=>timelineSnap=v),onZoomChanged:(v)=>timelineZoom=v,
+            onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
             onTrimStart:(){if(p.value.isPlaying)unawaited(p.pause().catchError((Object e){debugPrint('Pause: $e');}));})),
         ]))),
         if(largePreview)const Padding(padding:EdgeInsets.all(4),child:Text('یک انگشت: حرکت • دو انگشت: تغییر اندازه و حرکت',style:TextStyle(fontSize:11))),

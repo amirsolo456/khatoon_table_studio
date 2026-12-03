@@ -2,11 +2,15 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'table_model.dart';
+import 'timeline_snap.dart';
 
 class TrackTimeline extends StatefulWidget {
   final TableDraft model;
   final ValueListenable<double> clock;
-  final bool disabled;
+  final bool disabled,snapEnabled;
+  final double initialZoom;
+  final ValueChanged<bool> onSnapChanged;
+  final ValueChanged<double> onZoomChanged;
   final TrackId? selected;
   final ValueChanged<TrackId> onSelect,onText;
   final void Function(TrackId,bool) onEdge;
@@ -14,15 +18,18 @@ class TrackTimeline extends StatefulWidget {
   final ValueChanged<double> onSeek;
   final VoidCallback onTrimStart;
   const TrackTimeline({super.key,required this.model,required this.clock,required this.disabled,
-    required this.selected,required this.onSelect,required this.onText,required this.onEdge,required this.onTrim,required this.onSeek,required this.onTrimStart});
+    required this.selected,required this.snapEnabled,required this.initialZoom,required this.onSnapChanged,required this.onZoomChanged,required this.onSelect,required this.onText,required this.onEdge,required this.onTrim,required this.onSeek,required this.onTrimStart});
   @override State<TrackTimeline> createState()=>_TrackTimelineState();
 }
 class _TrackTimelineState extends State<TrackTimeline>{
   final horizontal=ScrollController(),vertical=ScrollController();
-  double zoom=52,scale=52,viewport=200;
+  late double zoom;
+  double scale=52,viewport=200;
+  SnapResult? snapGuide;
+  List<SnapAnchor> anchors=[];
   bool trimming=false,follow=true;
   static const laneH=44.0,rulerH=34.0,videoH=32.0,pad=12.0;
-  @override void initState(){super.initState();widget.clock.addListener(followClock);}
+  @override void initState(){super.initState();zoom=widget.initialZoom;widget.clock.addListener(followClock);}
   @override void didUpdateWidget(covariant TrackTimeline old){
     super.didUpdateWidget(old);
     if(old.clock!=widget.clock){old.clock.removeListener(followClock);widget.clock.addListener(followClock);}
@@ -35,18 +42,71 @@ class _TrackTimelineState extends State<TrackTimeline>{
       horizontal.jumpTo((x-viewport*.3).clamp(0.0,horizontal.position.maxScrollExtent).toDouble());
     }
   }
+  void changeZoom(double next){
+    if(trimming||widget.disabled)return;
+    final oldOffset=horizontal.hasClients?horizontal.offset:0.0;
+    final playX=pad+widget.clock.value*scale-oldOffset;
+    final anchorX=playX>=0&&playX<=viewport?playX:viewport/2;
+    final anchorTime=(oldOffset+anchorX-pad)/scale;
+    final value=next.clamp(TimelineScale.minZoom,TimelineScale.maxZoom).toDouble();
+    setState(()=>zoom=value);widget.onZoomChanged(value);
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted||!horizontal.hasClients||!horizontal.position.hasContentDimensions)return;
+      horizontal.jumpTo((pad+anchorTime*scale-anchorX).clamp(0.0,horizontal.position.maxScrollExtent).toDouble());
+    });
+  }
+  void beginTrim(TrackId id,bool entry){
+    final m=widget.model;
+    final points=<SnapAnchor>[SnapAnchor(widget.clock.value,'نشانگر پخش')];
+    for(final other in m.tracks){
+      if(other==id)continue;
+      final linkedStart=entry&&id.isHeader&&!other.isTable&&!other.isHeader&&other.col==id.col&&m.rows[other.row-1][other.col].followsHeader;
+      final linkedEnd=!entry&&id.isTable&&!other.isTable&&m.textClip(other).end==null;
+      if(!linkedStart)points.add(SnapAnchor(m.trackStart(other),'لبه نوار دیگر'));
+      if(!linkedEnd)points.add(SnapAnchor(m.trackEnd(other),'لبه نوار دیگر'));
+    }
+    anchors=points;
+    widget.onSelect(id);widget.onTrimStart();
+    setState((){trimming=true;snapGuide=null;});
+  }
+  void endTrim(){
+    if(!mounted)return;
+    setState((){trimming=false;snapGuide=null;anchors=[];});
+  }
+  void trim(TrackId id,bool entry,double raw){
+    final range=widget.model.trackBoundaryRange(id,entry);
+    final result=resolveSnap(raw:raw,min:range.min,max:range.max,scale:TimelineScale(scale),enabled:widget.snapEnabled,anchors:anchors);
+    final previous=entry?widget.model.trackStart(id):widget.model.trackEnd(id);
+    if((result.time-previous).abs()>1e-8)widget.onTrim(id,entry,result.time);
+    if(mounted)setState(()=>snapGuide=result);
+  }
   String name(TrackId id)=>id.isTable?'کل جدول':id.isHeader?'ستون ${id.col+1}':'ر${id.row} / ستون ${id.col+1}';
   Color color(TrackId id)=>id.isTable?const Color(0xff168a86):id.isHeader?const Color(0xffc98420):const Color(0xff386fb3);
   void seek(double x)=>widget.onSeek(bounded((x-pad)/scale,0,widget.model.timelineDuration));
   @override Widget build(BuildContext context){
     final tracks=widget.model.tracks.toList(),duration=widget.model.timelineDuration;
+    return LayoutBuilder(builder:(context,outer){
+    final currentScale=math.max(zoom,(math.max(1.0,outer.maxWidth-76)-2*pad)/math.max(.001,duration));
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Row(children:[
         const Expanded(child:Text('تایم‌لاین',style:TextStyle(fontWeight:FontWeight.bold))),
         IconButton(tooltip:'دنبال کردن نشانگر پخش',onPressed:()=>setState(()=>follow=!follow),
           icon:Icon(follow?Icons.my_location:Icons.location_searching)),
-        IconButton(tooltip:'کوچک‌نمایی زمان',onPressed:zoom<=8?null:()=>setState(()=>zoom=math.max(8.0,zoom/1.5)),icon:const Icon(Icons.remove)),
-        IconButton(tooltip:'بزرگ‌نمایی زمان',onPressed:zoom>=320?null:()=>setState(()=>zoom=math.min(320.0,zoom*1.5)),icon:const Icon(Icons.add)),
+        IconButton(tooltip:widget.snapEnabled?'خاموش کردن اسنپ':'روشن کردن اسنپ',
+          onPressed:widget.disabled||trimming?null:()=>widget.onSnapChanged(!widget.snapEnabled),
+          icon:Icon(widget.snapEnabled?Icons.gps_fixed:Icons.gps_not_fixed,color:widget.snapEnabled?Theme.of(context).colorScheme.primary:null)),
+        IconButton(tooltip:'کوچک‌نمایی زمان',onPressed:zoom<=TimelineScale.minZoom||trimming?null:()=>changeZoom(zoom/1.8),icon:const Icon(Icons.remove)),
+        IconButton(tooltip:'بزرگ‌نمایی زمان',onPressed:zoom>=TimelineScale.maxZoom||trimming?null:()=>changeZoom(zoom*1.8),icon:const Icon(Icons.add)),
+      ]),
+      Row(children:[
+        Expanded(child:Text(snapGuide==null?(widget.snapEnabled?'Snap روشن • واحد خط‌کش: ${TimelineScale.label(TimelineScale(currentScale).step)}':'Snap خاموش • تنظیم آزاد'):'${snapGuide!.label} • ${TimelineScale.time(snapGuide!.time)}',style:const TextStyle(fontSize:11,fontWeight:FontWeight.w500))),
+        PopupMenuButton<double>(tooltip:'دقت خط‌کش',enabled:!trimming&&!widget.disabled,onSelected:(step)=>changeZoom(16/step),
+          itemBuilder:(_)=>const [
+            PopupMenuItem(value:1.0,child:Text('۱ ثانیه')),
+            PopupMenuItem(value:.1,child:Text('۱۰۰ میلی‌ثانیه')),
+            PopupMenuItem(value:.01,child:Text('۱۰ میلی‌ثانیه')),
+            PopupMenuItem(value:.001,child:Text('۱ میلی‌ثانیه')),
+          ],child:const Padding(padding:EdgeInsets.symmetric(horizontal:8,vertical:5),child:Text('دقت ▾',style:TextStyle(fontSize:11)))),
       ]),
       const Text('یک لمس: ابزارها • دو لمس: طرح یا متن • نگه‌داشتن لبه: تغییر زمان',style:TextStyle(fontSize:11)),
       const SizedBox(height:5),
@@ -76,7 +136,7 @@ class _TrackTimelineState extends State<TrackTimeline>{
                     GestureDetector(behavior:HitTestBehavior.opaque,
                       onTapUp:widget.disabled?null:(e)=>seek(e.localPosition.dx),
                       onHorizontalDragUpdate:widget.disabled?null:(e)=>seek(e.localPosition.dx),
-                      child:SizedBox(height:rulerH,width:width,child:CustomPaint(painter:_Ruler(duration,scale,pad)))),
+                      child:SizedBox(height:rulerH,width:width,child:CustomPaint(painter:_Ruler(duration,scale,pad,horizontal,viewport)))),
                     GestureDetector(behavior:HitTestBehavior.opaque,
                       onTapUp:widget.disabled?null:(e)=>seek(e.localPosition.dx),
                       child:SizedBox(height:videoH,width:width,child:Stack(children:[
@@ -84,16 +144,18 @@ class _TrackTimelineState extends State<TrackTimeline>{
                           color:const Color(0xff414b58),borderRadius:BorderRadius.circular(4)),
                           child:const Align(alignment:Alignment.centerLeft,child:Padding(padding:EdgeInsets.only(left:8),child:Icon(Icons.movie_outlined,color:Colors.white70,size:19))))),
                       ]))),
-                    Expanded(child:ListView.builder(controller:vertical,padding:const EdgeInsets.only(bottom:8),itemExtent:laneH,itemCount:tracks.length,
+                    Expanded(child:ListView.builder(controller:vertical,padding:const EdgeInsets.only(bottom:8),itemExtent:laneH,itemCount:tracks.length,addRepaintBoundaries:false,
                       physics:trimming?const NeverScrollableScrollPhysics():const ClampingScrollPhysics(),
                       itemBuilder:(context,index){
                         final id=tracks[index];
                         return _Lane(key:ValueKey(id),id:id,model:widget.model,width:width,scale:scale,pad:pad,color:color(id),disabled:widget.disabled,
                           selected:widget.selected==id,onSelect:()=>widget.onSelect(id),onText:()=>widget.onText(id),onEdge:(entry){widget.onSelect(id);widget.onEdge(id,entry);},
-                          onTrim:(entry,value)=>widget.onTrim(id,entry,value),
-                          onActive:(v){if(v){widget.onSelect(id);widget.onTrimStart();}if(mounted)setState(()=>trimming=v);});
+                          onTrim:(entry,value)=>trim(id,entry,value),
+                          onActive:(v,entry){if(v){beginTrim(id,entry);}else{endTrim();}});
                       })),
                   ]),
+                  if(snapGuide!=null&&widget.snapEnabled)Positioned(left:pad+snapGuide!.time*scale-1,top:0,bottom:0,width:2,
+                    child:const IgnorePointer(child:ColoredBox(color:Color(0xfff9d65c)))),
                   ValueListenableBuilder<double>(valueListenable:widget.clock,builder:(context,t,_)=>
                     Positioned(left:pad+bounded(t,0,duration)*scale-1,top:0,bottom:0,width:2,
                       child:const IgnorePointer(child:ColoredBox(color:Color(0xfffd6767))))),
@@ -103,12 +165,12 @@ class _TrackTimelineState extends State<TrackTimeline>{
           ]);
         }))),
       )),
-    ]);
+    ]);});
   }
 }
 class _Lane extends StatefulWidget{
   final TrackId id;final TableDraft model;final double width,scale,pad;final Color color;final bool disabled,selected;
-  final VoidCallback onText,onSelect;final ValueChanged<bool> onEdge,onActive;final void Function(bool,double) onTrim;
+  final VoidCallback onText,onSelect;final ValueChanged<bool> onEdge;final void Function(bool,bool) onActive;final void Function(bool,double) onTrim;
   const _Lane({super.key,required this.id,required this.model,required this.width,required this.scale,required this.pad,required this.color,
     required this.disabled,required this.selected,required this.onSelect,required this.onText,required this.onEdge,required this.onTrim,required this.onActive});
   @override State<_Lane> createState()=>_LaneState();
@@ -120,13 +182,13 @@ class _LaneState extends State<_Lane>{
       onTap:widget.disabled?null:()=>widget.onEdge(entry),
       onLongPressStart:widget.disabled?null:(e){
         origin=e.globalPosition.dx;base=entry?widget.model.trackStart(widget.id):widget.model.trackEnd(widget.id);
-        dragScale=widget.scale;active=true;widget.onActive(true);
+        dragScale=widget.scale;active=true;widget.onActive(true,entry);
       },
       onLongPressMoveUpdate:widget.disabled?null:(e){
         if(active)widget.onTrim(entry,base+(e.globalPosition.dx-origin)/dragScale);
       },
-      onLongPressEnd:widget.disabled?null:(_){if(active){active=false;widget.onActive(false);}},
-      onLongPressCancel:widget.disabled?null:(){if(active){active=false;widget.onActive(false);}},
+      onLongPressEnd:widget.disabled?null:(_){if(active){active=false;widget.onActive(false,entry);}},
+      onLongPressCancel:widget.disabled?null:(){if(active){active=false;widget.onActive(false,entry);}},
       child:SizedBox(width:22,height:32,child:Center(child:Icon(entry?Icons.first_page:Icons.last_page,color:Colors.white,size:16))),
     );
   }
@@ -157,19 +219,26 @@ class _LaneState extends State<_Lane>{
   }
 }
 class _Ruler extends CustomPainter{
-  final double duration,scale,pad;
-  _Ruler(this.duration,this.scale,this.pad);
+  final double duration,scale,pad,viewport;
+  final ScrollController scroll;
+  _Ruler(this.duration,this.scale,this.pad,this.scroll,this.viewport):super(repaint:scroll);
   @override void paint(Canvas canvas,Size size){
-    final candidates=[.1,.2,.5,1.0,2.0,5.0,10.0,20.0,30.0,60.0,120.0,300.0];
-    final step=candidates.firstWhere((s)=>s*scale>=48,orElse:()=>300.0);
+    final division=TimelineScale(scale),step=division.step,major=division.majorEvery;
+    final offset=scroll.hasClients?scroll.offset:0.0;
+    // At millisecond zoom the full timeline can be extremely wide.
+    // Paint only visible ticks instead of iterating over the entire video.
+    final first=math.max(0,((offset-pad-60)/(scale*step)).floor());
+    final last=math.min((duration/step+1e-8).floor(),((offset+viewport-pad+60)/(scale*step)).ceil());
     final paint=Paint()..color=const Color(0xff7c8795)..strokeWidth=1;
-    for(double t=0;t<=duration+.00001;t+=step){
-      final x=pad+t*scale;
-      canvas.drawLine(Offset(x,size.height-10),Offset(x,size.height),paint);
-      final label=step<1?t.toStringAsFixed(1):t.toStringAsFixed(0);
-      final tp=TextPainter(text:TextSpan(text:'${label}s',style:const TextStyle(color:Color(0xffc6cdd6),fontSize:10)),textDirection:TextDirection.ltr)..layout();
-      tp.paint(canvas,Offset(x-tp.width/2,4));tp.dispose();
+    for(var i=first;i<=last;i++){
+      final t=i*step,x=pad+t*scale,big=i%major==0;
+      canvas.drawLine(Offset(x,size.height-(big?12:5)),Offset(x,size.height),paint);
+      if(big){
+        final label=t.toStringAsFixed(step<.01?3:step<.1?2:step<1?1:0);
+        final tp=TextPainter(text:TextSpan(text:'${label}s',style:const TextStyle(color:Color(0xffc6cdd6),fontSize:10)),textDirection:TextDirection.ltr)..layout();
+        tp.paint(canvas,Offset(x-tp.width/2,4));tp.dispose();
+      }
     }
   }
-  @override bool shouldRepaint(covariant _Ruler old)=>old.duration!=duration||old.scale!=scale||old.pad!=pad;
+  @override bool shouldRepaint(covariant _Ruler old)=>old.duration!=duration||old.scale!=scale||old.pad!=pad||old.viewport!=viewport||old.scroll!=scroll;
 }
