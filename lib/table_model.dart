@@ -8,7 +8,11 @@ class TableCellData {
   TableCellData([this.text = '', this.at = 0]);
   Map<String, dynamic> toJson() => {'text': text, 'at': at};
 }
+const revealAnimations = ['none','fade','zoom','up','right','wipe'];
+const revealSounds = ['none','pop','click','chime','whoosh'];
 class TableDraft {
+  String animation = 'fade', sound = 'none';
+  double animationDuration = .45, cornerRadius = .035, soundVolume = .4;
   String title = '', reason = '';
   bool needed = true;
   double start = 0, end, x = .05, y = .12, w = .9, h = .35, opacity = .82;
@@ -31,6 +35,11 @@ class TableDraft {
     w = bounded(w, .15, 1); h = bounded(h, .08, 1);
     x = bounded(x, 0, 1-w); y = bounded(y, 0, 1-h);
     opacity = bounded(opacity, .1, 1);
+    animationDuration = bounded(animationDuration, .1, 1.5);
+    cornerRadius = bounded(cornerRadius, 0, .45);
+    soundVolume = bounded(soundVolume, 0, 1);
+    if (!revealAnimations.contains(animation)) { animation = 'fade'; }
+    if (!revealSounds.contains(sound)) { sound = 'none'; }
     for (final row in rows) { for (final cell in row) { cell.at = bounded(cell.at, start, end); } }
   }
   factory TableDraft.fromJson(Map<String, dynamic> j, double duration) {
@@ -45,7 +54,12 @@ class TableDraft {
       final row=rs[r]; if (row is! List) { continue; }
       for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { m.rows[r][c]=TableCellData(v['text']?.toString()??'',number(v['at'],m.start)); } }
     }
+    m.animation = j['animation']?.toString() ?? 'fade';
+    m.sound = j['sound']?.toString() ?? 'none';
+    m.animationDuration = number(j['animationDuration'], .45);
+    m.cornerRadius = number(j['cornerRadius'], .035);
+    m.soundVolume = number(j['soundVolume'], .4);
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'headers':headers,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headers':headers,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }
