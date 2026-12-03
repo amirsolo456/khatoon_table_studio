@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 import 'table_model.dart';
 import 'playback_clock.dart';
 import 'sound_preview.dart';
+import 'sound_catalog.dart';
 import 'timeline.dart';
 import 'persian_fonts.dart';
 import 'offline_ai.dart';
@@ -63,7 +64,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.4.6'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.4.7'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -271,7 +272,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         const Divider(),
         choice('انیمیشن $name',animation,{'none':'بدون انیمیشن','fade':'محو به داخل','zoom':'زوم نرم','up':'حرکت از پایین','right':'حرکت از راست','wipe':'باز شدن از راست'},(v){if(header){m.headerAnimation=v;}else{m.animation=v;}}),
         if(animation!='none')slider('مدت انیمیشن $name (ثانیه)',seconds,.1,2.5,(v){if(header){m.headerAnimationDuration=v;}else{m.animationDuration=v;}}),
-        choice('افکت صوتی $name',sound,{'none':'بدون صدا','pop':'پاپ','click':'کلیک','chime':'زنگ کوتاه','whoosh':'ووش'},(v){if(header){m.headerSound=v;}else{m.sound=v;}}),
+        choice('افکت صوتی $name',sound,soundLabels,(v){if(header){m.headerSound=v;}else{m.sound=v;}}),
         if(sound!='none')...[
           slider('بلندی افکت صدا $name',volume,0,1,(v){if(header){m.headerSoundVolume=v;}else{m.soundVolume=v;}}),
           OutlinedButton.icon(onPressed:busy?null:()=>playEffect(manual:true,header:header),icon:const Icon(Icons.volume_up),label:const Text('شنیدن نمونه صدا')),
@@ -468,27 +469,37 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     final m=draft;if(m==null||busy)return;
     if(player?.value.isPlaying==true)await player!.pause();
     if(!mounted||draft!=m)return;
-    String kind=header?m.headerSound:m.sound;
+    String kind=header?m.headerSound:m.sound,category='all',query='';
     double volume=header?m.headerSoundVolume:m.soundVolume;
-    String? failure;
-    const labels={'none':'بدون صدا','pop':'پاپ','click':'کلیک','chime':'زنگ کوتاه','whoosh':'ووش'};
-    final yes=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
-      title:Text(header?'صدای همه سرستون‌ها':'صدای همه سلول‌ها'),
-      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        const Text('این تنظیم برای تمام نوشته‌های همین گروه است.'),
-        DropdownButtonFormField<String>(key:ValueKey(kind),initialValue:kind,items:labels.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),
-          onChanged:(v){if(v!=null)local((){kind=v;failure=null;});},decoration:const InputDecoration(labelText:'نوع افکت')),
-        if(kind!='none')...[
-          Text('بلندی صدا: ${(volume*100).round()}٪'),Slider(min:0,max:1,value:volume,onChanged:(v)=>local(()=>volume=v)),
-          OutlinedButton.icon(onPressed:volume<=0?null:()async{
-            try{await soundPreview.play(kind,volume);if(ctx.mounted)local(()=>failure=null);}
-            catch(e){if(ctx.mounted)local(()=>failure='خطای نمونه: '+error(e));}
-          },icon:const Icon(Icons.volume_up),label:const Text('شنیدن نمونه صدا')),
-          if(failure!=null)Text(failure!,style:TextStyle(color:Theme.of(ctx).colorScheme.error)),
-        ],
-      ])),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('اعمال'))],
-    )));
+    String? failure,playing;
+    final yes=await showModalBottomSheet<bool>(context:context,isScrollControlled:true,useSafeArea:true,builder:(ctx)=>StatefulBuilder(builder:(ctx,local){
+      final filtered=studioSounds.where((s)=>(category=='all'||s.category==category)&&(s.name.contains(query)||s.id.toLowerCase().contains(query.toLowerCase()))).toList();
+      return FractionallySizedBox(heightFactor:.86,child:Padding(padding:EdgeInsets.fromLTRB(12,8,12,12+MediaQuery.viewInsetsOf(ctx).bottom),child:Column(children:[
+        Row(children:[
+          Expanded(child:Text(header?'افکت سرستون‌ها':'افکت سلول‌ها',style:Theme.of(ctx).textTheme.titleLarge)),
+          IconButton(onPressed:()=>Navigator.pop(ctx,false),icon:const Icon(Icons.close)),
+        ]),
+        TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'جستجوی افکت صوتی'),onChanged:(v)=>local(()=>query=v.trim())),
+        SizedBox(height:46,child:ListView(scrollDirection:Axis.horizontal,children:[
+          for(final entry in soundCategories.entries)Padding(padding:const EdgeInsets.symmetric(horizontal:3),child:ChoiceChip(label:Text(entry.value),selected:category==entry.key,onSelected:(_)=>local(()=>category=entry.key))),
+        ])),
+        Expanded(child:ListView.builder(itemCount:filtered.length,itemBuilder:(context,i){
+          final s=filtered[i];
+          return ListTile(dense:true,selected:kind==s.id,leading:Icon(kind==s.id?Icons.check_circle:Icons.radio_button_unchecked),
+            title:Text(s.name),subtitle:Text(s.id=='none'?'بدون افکت':soundCategories[s.category]??'افکت'),
+            onTap:()=>local((){kind=s.id;failure=null;}),
+            trailing:s.id=='none'?null:IconButton(tooltip:'شنیدن نمونه',icon:Icon(playing==s.id?Icons.hourglass_top:Icons.play_circle_outline),onPressed:playing!=null?null:()async{
+              local((){playing=s.id;failure=null;});
+              try{await soundPreview.play(s.id,volume>0?volume:.4);}catch(e){if(ctx.mounted)local(()=>failure=error(e));}
+              finally{if(ctx.mounted)local(()=>playing=null);}
+            }));
+        })),
+        if(failure!=null)Text(failure!,style:TextStyle(color:Theme.of(ctx).colorScheme.error)),
+        Text('بلندی صدا: ${(volume*100).round()}٪ • ${studioSound(kind).name}'),
+        Slider(min:0,max:1,value:volume,onChanged:(v)=>local(()=>volume=v)),
+        SizedBox(width:double.infinity,child:FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('اعمال به این گروه'))),
+      ])));
+    }));
     if(yes==true&&mounted&&draft==m)setState((){
       if(header){m.headerSound=kind;m.headerSoundVolume=volume;}else{m.sound=kind;m.soundVolume=volume;}
     });
@@ -533,7 +544,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
           tool(Icons.palette_outlined,'رنگ متن',()=>unawaited(editTrackStyle(id,colorOnly:true))),
           tool(Icons.format_paint,'استایل متن',()=>unawaited(editTrackStyle(id,colorOnly:false))),
           tool(Icons.font_download_outlined,'فونت فارسی',()=>unawaited(chooseTrackFont(id))),
-          tool(Icons.volume_up,'صدای گروه',()=>unawaited(editGroupSound(id.isHeader))),
+          tool(Icons.volume_up,'افکت صوتی',()=>unawaited(editGroupSound(id.isHeader))),
           tool(Icons.tune,'استایل گروه',()=>openSettingsPanel(id.isHeader?2:3)),
         ],
         tool(Icons.login,'ورود',()=>unawaited(editTrackEdge(id,true))),
@@ -742,7 +753,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return Scaffold(
-      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.6',style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,title:const Text('جدول‌ساز خاتون • 0.4.7',style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم'),

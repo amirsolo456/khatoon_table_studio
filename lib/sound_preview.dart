@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:video_player/video_player.dart';
+import 'sound_catalog.dart';
 
 /// WAV samples use the same synthesis as the native export mixer.
 /// Playback deliberately uses the already-working video_player plugin,
@@ -52,10 +53,23 @@ class SoundPreview {
       if(_closed||volume<=0||kind=='none')return;
       var p=_players[kind];
       if(p==null){
-        _directory??=await Directory.systemTemp.createTemp('khatoon-sfx-');
-        final file=File('${_directory!.path}/$kind.wav');
-        await file.writeAsBytes(makeSoundWav(kind),flush:true);
-        final candidate=VideoPlayerController.file(file,videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true));
+        if(_players.length>=6){
+          final oldest=_players.keys.first;
+          await _players.remove(oldest)?.dispose();
+        }
+        final entry=studioSound(kind);
+        if(entry.id=='none')throw ArgumentError.value(kind);
+        final asset=entry.asset;
+        final options=VideoPlayerOptions(mixWithOthers:true);
+        final VideoPlayerController candidate;
+        if(asset!=null){
+          candidate=VideoPlayerController.asset(asset,videoPlayerOptions:options);
+        }else{
+          _directory??=await Directory.systemTemp.createTemp('khatoon-sfx-');
+          final file=File('${_directory!.path}/$kind.wav');
+          await file.writeAsBytes(makeSoundWav(kind),flush:true);
+          candidate=VideoPlayerController.file(file,videoPlayerOptions:options);
+        }
         try {
           await candidate.initialize().timeout(const Duration(seconds:5));
           if(candidate.value.hasError)throw StateError(candidate.value.errorDescription??'Audio initialization failed');

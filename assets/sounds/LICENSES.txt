@@ -1,0 +1,2 @@
+24 Ogg files: Kenney Interface Sounds (1.0), CC0 1.0 https://kenney.nl/assets/interface-sounds ; binary source mirror https://github.com/GeorgeQLe/assets-sfx-ui/tree/main/assets/kenney/interface-sounds/Audio . https://creativecommons.org/publicdomain/zero/1.0/ .
+12 WAV files: original procedurally synthesized sound effects for Khatoon Table Studio. No CapCut audio samples copied.

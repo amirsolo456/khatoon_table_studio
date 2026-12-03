@@ -72,6 +72,14 @@ final class SoundEffects {
    });
   }
   private int load(String kind)throws IOException{
+   if(BundledSounds.isFile(kind)){
+    File file=BundledSounds.copy(kind);
+    files.add(file);
+    int id;
+    try(FileInputStream in=new FileInputStream(file)){id=pool.load(in.getFD(),0,file.length(),1);}
+    if(id==0)throw new IOException("SoundPool refused bundled sound");
+    ids.put(kind,id);return id;
+   }
    File file=File.createTempFile("khatoon-preview-",".wav",cache);
    files.add(file);
    int frames=(int)(RATE*LENGTH),bytes=frames*2;
@@ -92,7 +100,7 @@ final class SoundEffects {
   }
   void request(String kind,double volume,MethodChannel.Result result){
    if(closed){result.error("SOUND_CLOSED","Sound player is closed",null);return;}
-   if(!Arrays.asList("pop","click","chime","whoosh").contains(kind)||volume<=0){result.error("SOUND_DISABLED","Choose an effect and increase media volume",null);return;}
+   if(!BundledSounds.valid(kind)||"none".equals(kind)||volume<=0){result.error("SOUND_DISABLED","Choose an effect and increase media volume",null);return;}
    try{
     Integer id=ids.get(kind);if(id==null)id=load(kind);
     Request request=new Request(volume,result);
@@ -131,10 +139,17 @@ final class SoundEffects {
    out.writeBytes("RIFF");le32(out,36+bytes);out.writeBytes("WAVEfmt ");le32(out,16);le16(out,1);le16(out,channels);le32(out,rate);le32(out,(long)rate*channels*2);le16(out,channels*2);le16(out,16);out.writeBytes("data");le32(out,bytes);
    // Explicitly write silence, then mix events into the short affected regions.
    byte[] zero=new byte[65536];for(long left=bytes;left>0;){int n=(int)Math.min(left,zero.length);out.write(zero,0,n);left-=n;}
+   Map<String,BundledSounds.Pcm> decoded=new HashMap<>();
    for(Event event:events(m)){
-    long start=Math.round(event.at*rate);int count=(int)Math.min((long)(LENGTH*rate),frames-start);if(count<=0)continue;
+    BundledSounds.Pcm pcm=null;
+    if(BundledSounds.isFile(event.kind)){
+     pcm=decoded.get(event.kind);
+     if(pcm==null){pcm=BundledSounds.decode(event.kind);decoded.put(event.kind,pcm);}
+    }
+    double length=pcm==null?LENGTH:pcm.samples.length/(double)pcm.rate;
+    long start=Math.round(event.at*rate);int count=(int)Math.min((long)Math.ceil(length*rate),frames-start);if(count<=0)continue;
     byte[] data=new byte[count*channels*2];long offset=44+start*channels*2;out.seek(offset);out.readFully(data);
-    for(int i=0;i<count;i++){int v=sample(event.kind,i,rate,event.volume);for(int ch=0;ch<channels;ch++){int off=(i*channels+ch)*2;int old=(short)((data[off]&255)|(data[off+1]<<8));int mix=Math.max(-32768,Math.min(32767,old+v));data[off]=(byte)mix;data[off+1]=(byte)(mix>>8);}}
+    for(int i=0;i<count;i++){int v=pcm==null?sample(event.kind,i,rate,event.volume):pcm.at(i,rate,event.volume);for(int ch=0;ch<channels;ch++){int off=(i*channels+ch)*2;int old=(short)((data[off]&255)|(data[off+1]<<8));int mix=Math.max(-32768,Math.min(32767,old+v));data[off]=(byte)mix;data[off+1]=(byte)(mix>>8);}}
     out.seek(offset);out.write(data);
    }
    success=true;

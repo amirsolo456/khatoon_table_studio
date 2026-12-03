@@ -1,3 +1,4 @@
+import 'sound_catalog.dart';
 import 'dart:math' as math;
 import 'persian_fonts.dart';
 
@@ -26,7 +27,7 @@ double easedUnit(double value) {
   final p=bounded(value,0,1);
   return p*p*(3-2*p);
 }
-const revealSounds = ['none','pop','click','chime','whoosh'];
+final revealSounds = revealSoundIds;
 const textColors = [0xffffd66a,0xffffffff,0xff000000,0xff66e6c0,0xff7dd3fc,0xffff8585,0xffffb86b];
 const shadowColors = [0xff000000,0xffffffff,0xffffd66a,0xff66e6c0,0xff7dd3fc,0xffff8585,0xffffb86b];
 /// Shadow offsets and blur are percentages of the actual fitted font size,
