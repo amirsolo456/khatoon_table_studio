@@ -14,9 +14,38 @@ class TableCellData {
   Map<String, dynamic> toJson() => {'text': text, 'at': at, 'followsHeader': followsHeader};
 }
 const revealAnimations = ['none','fade','zoom','up','right','wipe'];
+const tableAnimations = ['none','fade','zoom','bottom','top','right','left','wipe'];
+class TableMotion {
+  final bool visible;
+  final double entry, exit;
+  const TableMotion(this.visible,this.entry,this.exit);
+}
+double easedUnit(double value) {
+  final p=bounded(value,0,1);
+  return p*p*(3-2*p);
+}
 const revealSounds = ['none','pop','click','chime','whoosh'];
 const textColors = [0xffffd66a,0xffffffff,0xff000000,0xff66e6c0,0xff7dd3fc,0xffff8585,0xffffb86b];
 class TableDraft {
+  String tableEntryAnimation='fade', tableExitAnimation='fade';
+  double tableEntryDuration=.4, tableExitDuration=.4;
+  double timelineDuration;
+  // Entry begins at start. Exit finishes exactly at end. If the visibility
+  // window is too short, shorten both transitions proportionally.
+  double get _motionScale {
+    final total=(tableEntryAnimation=='none'?0.0:tableEntryDuration)+(tableExitAnimation=='none'?0.0:tableExitDuration);
+    return total<=0?1:bounded((end-start)/total,0,1);
+  }
+  double get effectiveEntryDuration=>tableEntryAnimation=='none'?0:tableEntryDuration*_motionScale;
+  double get effectiveExitDuration=>tableExitAnimation=='none'?0:tableExitDuration*_motionScale;
+  double get exitStart=>end-effectiveExitDuration;
+  TableMotion motionAt(double time,{bool guide=false}) {
+    if(guide)return const TableMotion(true,1,1);
+    if(time<start||time>=end)return const TableMotion(false,0,0);
+    final enter=effectiveEntryDuration,leave=effectiveExitDuration;
+    return TableMotion(true,enter<=0?1:easedUnit((time-start)/enter),
+        leave<=0?1:easedUnit((end-time)/leave));
+  }
   String headerAnimation = 'fade', headerSound = 'none';
   double headerAnimationDuration = .65, headerSoundVolume = .4;
   double headerFontSize = 48, cellFontSize = 40;
@@ -30,7 +59,7 @@ class TableDraft {
   final List<String> headers = [];
   final List<double> headerTimes = [];
   final List<List<TableCellData>> rows = [];
-  TableDraft(double duration, {int rowCount = 3, int columnCount = 3}) : end = duration { resize(rowCount, columnCount); }
+  TableDraft(double duration, {int rowCount = 3, int columnCount = 3}) : timelineDuration=duration, end = duration { resize(rowCount, columnCount); }
   void resize(int rowCount, int columnCount) {
     final r = rowCount.clamp(1, 10).toInt(), c = columnCount.clamp(1, 5).toInt();
     while (headers.length < c) { headers.add(''); headerTimes.add(start); }
@@ -66,7 +95,7 @@ class TableDraft {
     y = bounded(newY, 0, 1 - h);
   }
   void setHeaderTime(int column, double value) {
-    headerTimes[column] = bounded(value, start, end);
+    headerTimes[column] = bounded(value, start, timelineDuration);
     for (final row in rows) {
       if (row[column].followsHeader) { row[column].inherit(headerTimes[column]); }
     }
@@ -94,7 +123,12 @@ class TableDraft {
     }
   }
   void normalize(double duration) {
+    timelineDuration=duration;
     start = bounded(start, 0, duration); end = bounded(end, start, duration);
+    tableEntryDuration=bounded(tableEntryDuration,.1,2.5);
+    tableExitDuration=bounded(tableExitDuration,.1,2.5);
+    if(!tableAnimations.contains(tableEntryAnimation))tableEntryAnimation='fade';
+    if(!tableAnimations.contains(tableExitAnimation))tableExitAnimation='fade';
     w = bounded(w, .15, 1); h = bounded(h, .08, 1);
     x = bounded(x, 0, 1-w); y = bounded(y, 0, 1-h);
     opacity = bounded(opacity, .1, 1);
@@ -113,7 +147,7 @@ class TableDraft {
     if (!textColors.contains(cellColor)) { cellColor = 0xffffffff; }
     for (var c=0;c<headers.length;c++) {
       setHeaderTime(c, headerTimes[c]);
-      for (final row in rows) { row[c].clampTime(start, end); }
+      for (final row in rows) { row[c].clampTime(start, duration); }
     }
   }
   factory TableDraft.fromJson(Map<String, dynamic> j, double duration) {
@@ -132,6 +166,10 @@ class TableDraft {
       final row=rs[r]; if (row is! List) { continue; }
       for(var c=0;c<math.min(row.length,m.headers.length);c++) { final v=row[c]; if(v is Map) { final follows=v['followsHeader']==true||v['at'] is! num; m.rows[r][c]=TableCellData(v['text']?.toString()??'',follows?m.headerTimes[c]:number(v['at'],m.headerTimes[c]),follows); } }
     }
+    m.tableEntryAnimation=j['tableEntryAnimation']?.toString()??'fade';
+    m.tableExitAnimation=j['tableExitAnimation']?.toString()??'fade';
+    m.tableEntryDuration=number(j['tableEntryDuration'],.4);
+    m.tableExitDuration=number(j['tableExitDuration'],.4);
     m.animation = j['animation']?.toString() ?? 'fade';
     m.sound = j['sound']?.toString() ?? 'none';
     m.animationDuration = number(j['animationDuration'], .65);
@@ -149,5 +187,5 @@ class TableDraft {
     m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'tableEntryAnimation':tableEntryAnimation,'tableExitAnimation':tableExitAnimation,'tableEntryDuration':tableEntryDuration,'tableExitDuration':tableExitDuration,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }

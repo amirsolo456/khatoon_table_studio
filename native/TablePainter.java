@@ -5,10 +5,16 @@ import android.text.*;
 final class TablePainter {
  static final int GOLD=Color.rgb(255,214,106), GRID=Color.rgb(101,154,158);
  static void draw(Canvas c,TableModel m,double time,int width,int height,boolean guide){
-  if(!guide && (time<m.start || time>m.end))return;
+  if(!guide && (time<m.start || time>=m.end))return;
+  double entry=guide?1:m.entryProgress(time),exit=guide?1:m.exitProgress(time);
+  double alpha=tableAlpha(m.tableEntryAnimation,entry)*tableAlpha(m.tableExitAnimation,exit);if(alpha<=0)return;
   float x=m.x*width,y=m.y*height,w=m.w*width,h=m.h*height;
   int cols=m.headers.size(), n=m.rows.size();float titleH=m.title.isEmpty()?0:h/(n+2), cellH=(h-titleH)/(n+1), cellW=w/cols;
   float radius=(float)(Math.min(w,h)*m.cornerRadius);RectF frame=new RectF(x,y,x+w,y+h);Path clip=new Path();clip.addRoundRect(frame,radius,radius,Path.Direction.CW);
+  c.save();c.clipRect(0,0,width,height);
+  applyTableMotion(c,width,height,frame,m.tableEntryAnimation,entry);
+  applyTableMotion(c,width,height,frame,m.tableExitAnimation,exit);
+  boolean layer=alpha<1;if(layer)c.saveLayerAlpha(frame.left-2,frame.top-2,frame.right+2,frame.bottom+2,(int)Math.round(alpha*255));
   c.save();c.clipPath(clip);
   Paint p=new Paint(3);p.setColor(Color.argb((int)(255*m.opacity),14,35,41));c.drawRoundRect(frame,radius,radius,p);
   if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold);
@@ -19,6 +25,20 @@ final class TablePainter {
    if(r==0){double at=m.headerTimes.get(col);if(guide||time>=at)reveal(c,m,new TableModel.Cell(m.headers.get(col),at),time,l,t,cellW,cellH,guide,true);}else{TableModel.Cell cell=m.rows.get(r-1).get(col);if(guide||time>=cell.at)reveal(c,m,cell,time,l,t,cellW,cellH,guide,false);}
   }
   c.restore();p.setColor(guide?GOLD:GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(guide?Math.max(2,width*.004f):Math.max(1,width*.0014f));c.drawRoundRect(frame,radius,radius,p);
+  if(layer)c.restore();c.restore();
+ }
+ static double tableAlpha(String animation,double progress){return animation.equals("fade")||animation.equals("zoom")?progress:1;}
+ static void applyTableMotion(Canvas c,int width,int height,RectF frame,String animation,double progress){
+  if(progress>=1||animation.equals("none"))return;
+  float remaining=(float)(1-progress);
+  switch(animation){
+   case "zoom":float scale=(float)(.65+.35*progress);c.scale(scale,scale,frame.centerX(),frame.centerY());break;
+   case "bottom":c.translate(0,(height-frame.top)*remaining);break;
+   case "top":c.translate(0,-frame.bottom*remaining);break;
+   case "right":c.translate((width-frame.left)*remaining,0);break;
+   case "left":c.translate(-frame.right*remaining,0);break;
+   case "wipe":c.clipRect(frame.right-frame.width()*(float)progress,frame.top,frame.right,frame.bottom);break;
+  }
  }
  static void reveal(Canvas c,TableModel m,TableModel.Cell cell,double time,float x,float y,float w,float h,boolean guide,boolean header){
   int color=header?m.headerColor:m.cellColor;double font=header?m.headerFontSize:m.cellFontSize;boolean bold=header?m.headerBold:m.cellBold;

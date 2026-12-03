@@ -19,7 +19,7 @@ final class SoundEffects {
   Event(double at,String kind,double volume){this.at=at;this.kind=kind;this.volume=volume;}
  }
  static void addEvent(List<Event> events,TableModel m,double at,String kind,double volume){
-  if(at>=m.start&&at<=m.end&&!kind.equals("none")&&volume>0)events.add(new Event(at,kind,volume));
+  if(at>=m.start&&at<m.end&&!kind.equals("none")&&volume>0)events.add(new Event(at,kind,volume));
  }
  static List<Event> events(TableModel m){
   ArrayList<Event> raw=new ArrayList<>();
