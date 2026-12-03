@@ -45,6 +45,23 @@ final class SurfaceGeometry {
   }
   return out;
  }
+ static List<Line> sideLines(int[] gray,int[] labels,String type){
+  int[] g=new int[N*N],l=new int[G*G];
+  for(int y=0;y<N;y++)for(int x=0;x<N;x++)g[x*N+y]=gray[y*N+x];
+  for(int y=0;y<G;y++)for(int x=0;x<G;x++)l[x*G+y]=labels[y*G+x];
+  return lines(g,l,type);
+ }
+ static double[] intersect(Line h,Line v){
+  double den=1-h.s*v.s;if(Math.abs(den)<.20)return null;
+  double x=(v.s*h.b+v.b)/den,y=h.y(x);
+  if(x<h.lo-.05||x>h.hi+.05||y<v.lo-.05||y>v.hi+.05)return null;
+  return new double[]{x,y};
+ }
+ static double[] inset(double[] q,double t){
+  double[] r=new double[8];double[][] uv={{t,t},{1-t,t},{1-t,1-t},{t,1-t}};
+  for(int i=0;i<4;i++)for(int a=0;a<2;a++)r[i*2+a]=sample(q,uv[i][0],uv[i][1],a);
+  return r;
+ }
  static boolean valid(double[] q){
   for(double v:q)if(!Double.isFinite(v)||v<.01||v>.99)return false;
   for(int i=0;i<4;i++){int a=i*2,b=((i+1)%4)*2,c=((i+2)%4)*2;if((q[b]-q[a])*(q[c+1]-q[b+1])-(q[b+1]-q[a+1])*(q[c]-q[b])<=.00001)return false;}return true;
@@ -77,6 +94,21 @@ final class SurfaceGeometry {
  static Fit find(int[] gray,int[] labels,float[] depth,String type,double aspect){
   int count=0;for(int c:labels)if(match(c,type))count++;if(count<18)return null;
   List<Line> lines=lines(gray,labels,type);Fit best=null;
+  if(type.equals("table")||type.equals("ground")||type.equals("wall")){
+   List<Line> sides=sideLines(gray,labels,type);
+   for(Line top:lines)for(Line bottom:lines){
+    if(top==bottom||bottom.y(.5)<=top.y(.5)||Math.abs(top.s-bottom.s)>.85)continue;
+    for(Line left:sides)for(Line right:sides){
+     if(left==right||right.y(.5)<=left.y(.5))continue;
+     double[] a=intersect(top,left),b=intersect(top,right),c=intersect(bottom,right),d=intersect(bottom,left);
+     if(a==null||b==null||c==null||d==null)continue;
+     double[] q={a[0],a[1],b[0],b[1],c[0],c[1],d[0],d[1]};if(!valid(q))continue;
+     double w=(b[0]-a[0]+c[0]-d[0])/2,h=(d[1]-a[1]+c[1]-b[1])/2;
+     if(w<.18||h<.045||h>.4||h>w*aspect*1.1)continue;
+     best=better(best,evaluate(inset(q,.10),labels,depth,type,true,.20));
+    }
+   }
+  }
   for(Line top:lines)for(Line bottom:lines){
    if(top==bottom||Math.abs(top.s-bottom.s)>.55)continue;
    double lo=Math.max(.025,Math.max(top.lo,bottom.lo)-.025),hi=Math.min(.975,Math.min(top.hi,bottom.hi)+.025);

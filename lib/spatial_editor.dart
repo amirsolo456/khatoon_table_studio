@@ -18,13 +18,17 @@ class SpatialEditorPage extends StatefulWidget{
   final bool tableVisible;
   final String video;
   final double duration,playhead,aspect;
-  const SpatialEditorPage({super.key,required this.initial,required this.tableVisible,required this.video,required this.duration,required this.playhead,required this.aspect});
+  final double? regionStart,regionEnd;
+  bool get scoped=>regionStart!=null&&regionEnd!=null;
+  const SpatialEditorPage({super.key,required this.initial,required this.tableVisible,required this.video,required this.duration,required this.playhead,required this.aspect,this.regionStart,this.regionEnd});
   @override State<SpatialEditorPage> createState()=>_SpatialEditorPageState();
 }
 class _SpatialEditorPageState extends State<SpatialEditorPage>{
   late final SpatialTrack track=widget.initial.copy(widget.duration);
   late bool tableVisible=widget.tableVisible;
-  late double frameTime=widget.playhead.clamp(0,widget.duration).toDouble();
+  double get lo=>widget.regionStart??0.0;
+  double get hi=>widget.regionEnd==null?widget.duration:(widget.regionEnd!-.001).clamp(lo,widget.duration).toDouble();
+  late double frameTime=widget.playhead.clamp(lo,hi).toDouble();
   late double aspect=widget.aspect;
   Uint8List? frame;
   bool busy=false,scanning=false,stopScan=false,vision=false;
@@ -34,17 +38,17 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   int? tablePixels,maskPixels;
   List<SurfacePlacement> candidates=[];
   SpatialCue? selected;
-  bool individual=false,showSurfaces=true;
+  bool individual=false,showSurfaces=true,moveSurface=false;
   double skew=0,taper=0;
   static const _bridge=MethodChannel('ir.khatoon/table');
   @override void initState(){
     super.initState();
-    if(track.cues.isNotEmpty){selected=track.at(frameTime)??track.cues.first;individual=selected!.placement!=null;if(track.at(frameTime)==null)frameTime=(selected!.start+selected!.end)/2;}
+    if(track.cues.isNotEmpty){selected=track.at(frameTime)??track.cues.first;individual=!widget.scoped&&selected!.placement!=null;if(!widget.scoped&&track.at(frameTime)==null)frameTime=(selected!.start+selected!.end)/2;}
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)loadFrame();});
   }
   @override void dispose(){visionTimer?.cancel();if(vision)unawaited(_bridge.invokeMethod<void>('sceneCancel').catchError((Object _){}));unawaited(_bridge.invokeMethod<void>('sceneRelease').catchError((Object _){}));super.dispose();}
   SurfacePlacement get placement=>individual&&selected!=null?(selected!.placement??track.placement):track.placement;
-  SpatialCue get example=>SpatialCue(selected?.text??'نمونه زیرنویس فارسی',0,1,placement:placement);
+  SpatialCue get example=>SpatialCue((widget.scoped?track.at(frameTime)?.text??selected?.text:selected?.text)??'نمونه زیرنویس فارسی',0,1,placement:placement);
   void setPlacement(SurfacePlacement p){
     setState((){if(individual&&selected!=null){selected!.placement=p;}else{track.placement=p;}});
   }
@@ -195,29 +199,31 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
   }
   @override Widget build(BuildContext context){
     final p=placement;
-    return PopScope(canPop:!busy,child:Scaffold(appBar:AppBar(title:const Text('زیرنویس هوشمند محیطی'),actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context,SpatialResult(track,tableVisible)),child:const Text('اعمال'))]),
+    return PopScope(canPop:!busy,child:Scaffold(appBar:AppBar(title:Text(widget.scoped?'محیط بخش زمانی':'زیرنویس هوشمند محیطی'),actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context,SpatialResult(track,tableVisible)),child:const Text('اعمال'))]),
       body:SafeArea(child:Column(children:[
         Expanded(flex:4,child:Center(child:AspectRatio(aspectRatio:aspect>0?aspect:1,child:ClipRect(child:Stack(fit:StackFit.expand,children:[
           if(frame!=null)Image.memory(frame!,fit:BoxFit.fill,gaplessPlayback:true)else const ColoredBox(color:Colors.black26),
           CustomPaint(painter:SpatialPreviewPainter(track,example)),
-          if(showSurfaces&&candidates.isNotEmpty)LayoutBuilder(builder:(ctx,limits)=>GestureDetector(behavior:HitTestBehavior.translucent,onTapUp:busy?null:(e){
+          if(showSurfaces&&!moveSurface&&candidates.isNotEmpty)LayoutBuilder(builder:(ctx,limits)=>GestureDetector(behavior:HitTestBehavior.translucent,onTapUp:busy?null:(e){
             final x=e.localPosition.dx/limits.maxWidth,y=e.localPosition.dy/limits.maxHeight;
             for(final p in candidates.reversed){if(surfaceContains(p,x,y)){setPlacement(p);break;}}
           },child:CustomPaint(painter:SurfaceGuidePainter(candidates)))),
+          if(moveSurface)SpatialQuadTouch(place:p,enabled:!busy,onChanged:setPlacement,child:CustomPaint(painter:SurfaceGuidePainter([p]))),
         ]))))),
         if(busy)const LinearProgressIndicator(),
         if(vision)Row(mainAxisAlignment:MainAxisAlignment.center,children:[Text('$elapsed ثانیه'),TextButton(onPressed:cancelVision,child:const Text('توقف تحلیل'))]),
         if(status.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Text(status,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12))),
         Expanded(flex:5,child:ListView(padding:const EdgeInsets.all(10),children:[
+          if(widget.scoped)Text('تمام زیرنویس‌های این بازه: '+lo.toStringAsFixed(2)+' تا '+(widget.regionEnd??hi).toStringAsFixed(2)+' ثانیه'),
           Row(children:[
-            Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:transcribe,icon:const Icon(Icons.subtitles),label:const Text('گفتار فارسی'))),
-            const SizedBox(width:6),
+            if(!widget.scoped)Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:transcribe,icon:const Icon(Icons.subtitles),label:const Text('گفتار فارسی'))),
+            if(!widget.scoped)const SizedBox(width:6),
             Expanded(child:FilledButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true),icon:const Icon(Icons.auto_awesome),label:const Text('تحلیل سریع'))),
           ]),
           OutlinedButton.icon(onPressed:busy?null:()=>loadFrame(analyze:true,detailed:true),icon:const Icon(Icons.layers_outlined),label:const Text('تحلیل دقیق با مدل عمق')),
           Text('فریم مرجع: ${frameTime.toStringAsFixed(2)} ثانیه • ${scene=='outdoor'?'احتمالاً فضای باز':scene=='indoor'?'احتمالاً فضای بسته':'محیط نامشخص'}',style:const TextStyle(fontSize:12)),
-          Slider(min:0,max:widget.duration,value:frameTime.clamp(0,widget.duration).toDouble(),onChanged:busy?null:(v)=>setState(()=>frameTime=v),onChangeEnd:busy?null:(_)=>loadFrame()),
-          SwitchListTile(dense:true,value:individual,title:const Text('جایگاه مستقل زیرنویس انتخاب‌شده'),onChanged:busy||selected==null?null:(v)=>setState((){
+          Slider(min:lo,max:hi,value:frameTime.clamp(lo,hi).toDouble(),onChanged:busy?null:(v)=>setState(()=>frameTime=v),onChangeEnd:busy?null:(_)=>loadFrame()),
+          if(!widget.scoped)SwitchListTile(dense:true,value:individual,title:const Text('جایگاه مستقل زیرنویس انتخاب‌شده'),onChanged:busy||selected==null?null:(v)=>setState((){
             individual=v;if(v){selected!.placement??=track.placement;}else{selected!.placement=null;}
           })),
           if(tablePixels!=null&&maskPixels!=null&&maskPixels!>0)Text('پیکسل‌های تشخیص‌داده‌شده به‌عنوان میز: '+(100*tablePixels!/maskPixels!).toStringAsFixed(1)+'٪ از فریم',style:const TextStyle(fontSize:11)),
@@ -225,10 +231,11 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
             for(final candidate in candidates)ActionChip(avatar:const Icon(Icons.auto_awesome,size:16),label:Text('${surfaceLabels[candidate.type]??candidate.type}${candidate.edgeFit?' • لبه‌ها':''}'),onPressed:busy?null:()=>setPlacement(candidate)),
             ActionChip(label:const Text('جایگاه دستی'),onPressed:busy?null:()=>setPlacement(SurfacePlacement.manual())),
           ]),
+          SwitchListTile(dense:true,value:moveSurface,onChanged:busy||frame==null?null:(v)=>setState(()=>moveSurface=v),title:const Text('جابجایی و زوم دو انگشتی روی تصویر')),
           OutlinedButton.icon(onPressed:busy||frame==null?null:editCorners,icon:const Icon(Icons.crop_free),label:const Text('خواباندن متن روی سطح • تنظیم ۴ گوشه')),
           if(candidates.isNotEmpty)SwitchListTile(dense:true,value:showSurfaces,onChanged:busy?null:(v)=>setState(()=>showSurfaces=v),title:const Text('نمایش خطوط سطوح پیشنهادی')),
-          OutlinedButton.icon(onPressed:busy||track.cues.isEmpty?null:scanVideo,icon:const Icon(Icons.center_focus_strong),label:const Text('اسنپ چندفریمی')),
-          const Text('زاویه پیشنهادی بر اساس فریم مرجع است؛ اسنپ چندفریمی جایگاه نزدیک فریم‌های تحلیل‌شده را تنظیم می‌کند، نه رهگیری پیوسته.',style:TextStyle(fontSize:11)),
+          if(!widget.scoped)OutlinedButton.icon(onPressed:busy||track.cues.isEmpty?null:scanVideo,icon:const Icon(Icons.center_focus_strong),label:const Text('اسنپ چندفریمی')),
+          Text(widget.scoped?'این پرسپکتیو در تمام بازه اعمال می‌شود؛ حرکت پیوسته دوربین رهگیری نمی‌شود.':'زاویه پیشنهادی بر اساس فریم مرجع است؛ اسنپ چندفریمی جایگاه نزدیک فریم‌های تحلیل‌شده را تنظیم می‌کند، نه رهگیری پیوسته.',style:const TextStyle(fontSize:11)),
           DropdownButtonFormField<String>(key:ValueKey(track.style),initialValue:track.style,decoration:const InputDecoration(labelText:'استایل نوشته'),items:spatialStyles.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:busy?null:(v){if(v!=null)setState(()=>track.style=v);}),
           DropdownButtonFormField<String>(initialValue:persianFont(track.font).id,decoration:const InputDecoration(labelText:'فونت فارسی'),items:persianFonts.map((e)=>DropdownMenuItem(value:e.id,child:Text(e.name))).toList(),onChanged:busy?null:(v){if(v!=null)setState(()=>track.font=v);}),
           Wrap(spacing:6,children:[for(final color in [0xfff5f5f5,0xff000000,0xffe6d5aa,0xffffd66a,0xffd32f2f,0xff1565c0,0xff00897b])ChoiceChip(label:CircleAvatar(radius:10,backgroundColor:Color(color)),selected:track.color==color,onSelected:busy?null:(_)=>setState(()=>track.color=color))]),
@@ -241,10 +248,10 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
             valueSlider('شیب',skew,-.4,.4,(v){skew=v;setPlacement(p.withSkew(skew,taper));}),
             valueSlider('پرسپکتیو',taper,-.35,.35,(v){taper=v;setPlacement(p.withSkew(skew,taper));}),
           ]),
-          SwitchListTile(dense:true,value:tableVisible,onChanged:busy?null:(v)=>setState(()=>tableVisible=v),title:const Text('نمایش جدول در کنار زیرنویس')),
-          SwitchListTile(dense:true,value:track.enabled,onChanged:busy?null:(v)=>setState(()=>track.enabled=v),title:const Text('نمایش زیرنویس در خروجی')),
-          Row(children:[Expanded(child:Text('زیرنویس‌ها (${track.cues.length})')),IconButton(tooltip:'زیرنویس دستی',onPressed:busy||track.cues.length>=300?null:()=>editCue(null),icon:const Icon(Icons.add))]),
-          for(final cue in track.cues)ListTile(
+          if(!widget.scoped)SwitchListTile(dense:true,value:tableVisible,onChanged:busy?null:(v)=>setState(()=>tableVisible=v),title:const Text('نمایش جدول در کنار زیرنویس')),
+          if(!widget.scoped)SwitchListTile(dense:true,value:track.enabled,onChanged:busy?null:(v)=>setState(()=>track.enabled=v),title:const Text('نمایش زیرنویس در خروجی')),
+          if(!widget.scoped)Row(children:[Expanded(child:Text('زیرنویس‌ها (${track.cues.length})')),IconButton(tooltip:'زیرنویس دستی',onPressed:busy||track.cues.length>=300?null:()=>editCue(null),icon:const Icon(Icons.add))]),
+          if(!widget.scoped)for(final cue in track.cues)ListTile(
             dense:true,selected:identical(cue,selected),title:Text(cue.text,maxLines:2,overflow:TextOverflow.ellipsis),
             subtitle:Text('${cue.start.toStringAsFixed(2)} – ${cue.end.toStringAsFixed(2)} s',textDirection:TextDirection.ltr),
             onTap:busy?null:()=>select(cue),
@@ -252,7 +259,7 @@ class _SpatialEditorPageState extends State<SpatialEditorPage>{
           ),
         ])),
       ])),
-      bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:FilledButton(onPressed:busy?null:()=>Navigator.pop(context,SpatialResult(track,tableVisible)),child:const Text('اعمال زیرنویس و بازگشت به تدوین')))),
+      bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.all(8),child:FilledButton(onPressed:busy?null:()=>Navigator.pop(context,SpatialResult(track,tableVisible)),child:Text(widget.scoped?'اعمال محیط به تمام بخش':'اعمال زیرنویس و بازگشت به تدوین')))),
     ));
   }
 }

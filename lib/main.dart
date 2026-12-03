@@ -20,6 +20,8 @@ import 'offline_ai.dart';
 import 'offline_qa.dart';
 import 'qa_review.dart';
 import 'spatial_editor.dart';
+import 'spatial_caption.dart';
+import 'spatial_timeline.dart';
 import 'spatial_painter.dart';
 
 void main() => runApp(const StudioApp());
@@ -44,6 +46,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
   int editorTab=0;
+  bool captionMode=false;
+  int selectedRegion=0;
   bool timelineSnap=true;
   double timelineZoom=52;
   TrackId? selectedTrack;
@@ -72,7 +76,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.5.4'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.5.5'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -130,7 +134,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   void soundTick(){
     final p=player,m=draft;
     if(p==null||m==null)return;
-    if(!m.tableVisible){lastSoundTime=frameTime.value;return;}
+    if(captionMode||!m.tableVisible){lastSoundTime=frameTime.value;return;}
     final t=frameTime.value, playing=p.value.isPlaying;
     if(!playing||busy||seeking||guide){lastSoundTime=t;return;}
     final prev=lastSoundTime<0?t-.001:lastSoundTime;
@@ -155,7 +159,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     return points.any(rect.contains)||rect.contains(focalPoint(points));
   }
   void beginPreview(PointerDownEvent e,TableDraft m,Size size){
-    if(busy||!m.tableVisible)return;
+    if(busy||captionMode||!m.tableVisible)return;
     setState((){
       previewTouches[e.pointer]=e.localPosition;
       // Either finger or the midpoint may select the table.
@@ -304,7 +308,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       child:RawGestureDetector(behavior:HitTestBehavior.opaque,
         gestures:busy?{}:{EagerGestureRecognizer:GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(()=>EagerGestureRecognizer(),(r){})},
         child:Stack(fit:StackFit.expand,children:[
-          VideoPlayer(p),RepaintBoundary(child:CustomPaint(painter:OverlayPainter(m,0,guide,frameClock:frameTime))),
+          VideoPlayer(p),RepaintBoundary(child:CustomPaint(painter:OverlayPainter(m,0,guide,frameClock:frameTime,hideTable:captionMode))),
         ]),
       ),
     ))),
@@ -334,7 +338,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   }
   void clearProjectUi(){
     previewTouches.clear();dragTable=false;editingGesture=false;
-    selectedTrack=null;quickTransparency=false;largePreview=false;guide=true;editorTab=0;
+    selectedTrack=null;quickTransparency=false;largePreview=false;guide=true;editorTab=0;captionMode=false;selectedRegion=0;
     progress=0;exporting=false;
     ticker?.cancel();ticker=null;
   }
@@ -359,6 +363,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   }
   Future<void> editorBack()async{
     if(!mounted||busy||leavingProject)return;
+    if(captionMode){setState((){captionMode=false;largePreview=false;});return;}
     if(quickTransparency){setState(()=>quickTransparency=false);return;}
     if(editorTab!=0){setState(()=>editorTab=0);return;}
     if(largePreview){setState(()=>largePreview=false);return;}
@@ -401,16 +406,69 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<String?> askKey() async {
     String key=''; return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('تحلیل هوشمند'),content:Column(mainAxisSize:MainAxisSize.min,children:[const Text('صدا و حداکثر چهار فریم نمونه به OpenAI ارسال می‌شود. کلید فقط برای همین درخواست استفاده می‌شود. API هزینه مستقل دارد.'),TextField(obscureText:true,textDirection:TextDirection.ltr,onChanged:(v)=>key=v,decoration:const InputDecoration(labelText:'API key'))]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,key.trim()),child:const Text('تحلیل'))]));
   }
+  void openCaptionMode(){
+    final m=draft;if(m==null||busy)return;
+    setState((){
+      previewTouches.clear();dragTable=false;editingGesture=false;
+      m.spatial.ensureRegions(duration);captionMode=true;largePreview=false;editorTab=0;quickTransparency=false;guide=false;
+      final r=m.spatial.regionAt(time);selectedRegion=r==null?0:m.spatial.regions.indexOf(r);
+    });
+  }
+  void splitCaptionRegion(){
+    final m=draft;if(m==null||busy)return;
+    if(player?.value.isPlaying==true)unawaited(player!.pause());
+    final t=time;
+    if(!m.spatial.splitRegion(t,duration)){message('خط زمان را داخل بخش قرار دهید؛ هر بخش حداقل ۰٫۰۵ ثانیه است.');return;}
+    setState(()=>selectedRegion=m.spatial.regions.indexOf(m.spatial.regionAt(t)!));
+  }
+  Future<void> editCaptionBoundary()async{
+    final m=draft;if(m==null||busy||selectedRegion<0||selectedRegion>=m.spatial.regions.length-1){message('بخش پیش از مرز موردنظر را انتخاب کنید.');return;}
+    final index=selectedRegion;
+    String raw=m.spatial.regions[index].end.toStringAsFixed(3);
+    String? invalid;
+    final result=await showDialog<double>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
+      title:const Text('مرز مشترک دو بخش'),
+      content:TextFormField(initialValue:raw,textDirection:TextDirection.ltr,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:InputDecoration(labelText:'ثانیه',errorText:invalid),onChanged:(v)=>raw=v),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:(){
+        final t=parseTime(raw);if(t==null||!t.isFinite||t-m.spatial.regions[index].start<.05||m.spatial.regions[index+1].end-t<.05){local(()=>invalid='زمان خارج از محدوده است');return;}Navigator.pop(ctx,t);
+      },child:const Text('اعمال'))])));
+    if(result!=null&&mounted&&draft==m)setState(()=>m.spatial.moveBoundary(index,result));
+  }
+  Future<void> mergeCaptionRegion()async{
+    final m=draft;if(m==null||busy||m.spatial.regions.length<2)return;
+    final i=selectedRegion==m.spatial.regions.length-1?selectedRegion-1:selectedRegion;
+    if(i<0||i+1>=m.spatial.regions.length)return;
+    final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ادغام دو بخش؟'),content:const Text('جایگاه و استایل بخش اول حفظ می‌شود. متن و زمان گفتار تغییر نمی‌کند.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ادغام'))]));
+    if(ok==true&&mounted&&draft==m)setState((){m.spatial.joinNext(i);selectedRegion=i;});
+  }
+  Future<void> editCaptionRegion(int index)async{
+    final m=draft,p=player,video=path;
+    if(m==null||p==null||video==null||busy||index<0||index>=m.spatial.regions.length)return;
+    final zone=m.spatial.regions[index];
+    await p.pause();await soundPreview.stopAll();if(!mounted||draft!=m||player!=p)return;
+    final t=time>=zone.start&&time<zone.end?time:(zone.start+zone.end)/2;
+    final track=m.spatial,initial=SpatialTrack(
+      cues:track.cues.where((c)=>c.end>zone.start&&c.start<zone.end).map((c)=>SpatialCue(c.text,c.start,c.end)).toList(),
+      placement:track.placementAt(track.at(t),t),style:zone.style??track.style,font:zone.font??track.font,color:zone.color??track.color,opacity:zone.opacity??track.opacity,enabled:true);
+    setState(()=>selectedRegion=index);
+    final result=await Navigator.push<SpatialResult>(context,MaterialPageRoute(builder:(_)=>SpatialEditorPage(
+      initial:initial,tableVisible:false,video:video,duration:duration,playhead:t,aspect:p.value.aspectRatio,regionStart:zone.start,regionEnd:zone.end,
+    )));
+    if(result==null||!mounted||draft!=m||!m.spatial.regions.contains(zone))return;
+    setState((){
+      final next=result.track;zone.placement=next.placement;zone.style=next.style;zone.font=next.font;zone.color=next.color;zone.opacity=next.opacity;
+    });
+  }
   Future<void> openSpatialEditor() async{
     final m=draft,p=player,video=path;
     if(m==null||p==null||video==null||busy||leavingProject)return;
     await p.pause();await soundPreview.stopAll();
     if(!mounted||draft!=m||player!=p)return;
     final result=await Navigator.push<SpatialResult>(context,MaterialPageRoute(builder:(_)=>SpatialEditorPage(
-      initial:m.spatial,tableVisible:m.tableVisible&&(m.spatial.cues.isNotEmpty||m.title.trim().isNotEmpty||m.headers.any((s)=>s.trim().isNotEmpty)||m.rows.any((row)=>row.any((c)=>c.text.trim().isNotEmpty))),video:video,duration:duration,playhead:time,aspect:p.value.aspectRatio,
+      initial:m.spatial,tableVisible:m.tableVisible,video:video,duration:duration,playhead:time,aspect:p.value.aspectRatio,
     )));
     if(result==null||!mounted||draft!=m||player!=p)return;
-    setState((){m.spatial=result.track;m.tableVisible=result.tableVisible;guide=false;editorTab=0;selectedTrack=null;quickTransparency=false;});
+    setState((){m.spatial=result.track;m.tableVisible=result.tableVisible;guide=false;editorTab=0;if(!captionMode)selectedTrack=null;quickTransparency=false;if(captionMode){m.spatial.ensureRegions(duration);if(selectedRegion>=m.spatial.regions.length)selectedRegion=0;}});
   }
   Future<void> analyze() async {
     final old=draft,p=player,video=path;
@@ -637,9 +695,29 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       key:const ValueKey('new-video'),
       style:TextButton.styleFrom(visualDensity:VisualDensity.compact,padding:const EdgeInsets.symmetric(horizontal:6),minimumSize:const Size(0,34),tapTargetSize:MaterialTapTargetSize.shrinkWrap),
       onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library_outlined,size:16),label:const Text('فیلم جدید',style:TextStyle(fontSize:11))),
-    IconButton(tooltip:'زیرنویس محیطی',visualDensity:VisualDensity.compact,padding:EdgeInsets.zero,constraints:const BoxConstraints.tightFor(width:34,height:34),onPressed:busy?null:openSpatialEditor,icon:const Icon(Icons.subtitles_outlined,size:19)),
+    IconButton(tooltip:'زیرنویس محیطی',visualDensity:VisualDensity.compact,padding:EdgeInsets.zero,constraints:const BoxConstraints.tightFor(width:34,height:34),onPressed:busy?null:openCaptionMode,icon:const Icon(Icons.subtitles_outlined,size:19)),
     if(selected)InkWell(onTap:busy?null:()=>setState((){selectedTrack=null;quickTransparency=false;editorTab=0;}),child:const Padding(padding:EdgeInsets.all(5),child:Icon(Icons.close,size:18))),
   ])));
+  Widget captionToolbar(TableDraft m){
+    final r=selectedRegion>=0&&selectedRegion<m.spatial.regions.length?m.spatial.regions[selectedRegion]:null;
+    return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:Column(mainAxisSize:MainAxisSize.min,children:[
+      SizedBox(height:34,child:Row(children:[
+        IconButton(tooltip:'بازگشت به جدول',padding:EdgeInsets.zero,visualDensity:VisualDensity.compact,onPressed:busy?null:()=>setState(()=>captionMode=false),icon:const Icon(Icons.arrow_back,size:19)),
+        Expanded(child:Text(r==null?'تدوین زیرنویس':'بخش '+(selectedRegion+1).toString()+' • '+r.start.toStringAsFixed(2)+'–'+r.end.toStringAsFixed(2)+'s',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,fontWeight:FontWeight.bold))),
+        TextButton(onPressed:busy?null:importVideo,child:const Text('فیلم جدید',style:TextStyle(fontSize:11))),
+      ])),
+      SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,children:[
+        toolbarTool(Icons.table_chart_outlined,'بازگشت جدول',()=>setState(()=>captionMode=false)),
+        toolbarTool(Icons.subtitles_outlined,'گفتار و متن',()=>unawaited(openSpatialEditor())),
+        toolbarTool(Icons.content_cut,'تقسیم نوار',splitCaptionRegion),
+        toolbarTool(Icons.crop_free,'محیط بخش',()=>unawaited(editCaptionRegion(selectedRegion))),
+        toolbarTool(Icons.schedule,'مرز دقیق',()=>unawaited(editCaptionBoundary())),
+        toolbarTool(Icons.merge_type,'ادغام',()=>unawaited(mergeCaptionRegion())),
+        toolbarTool(Icons.visibility_outlined,m.spatial.enabled?'پنهان زیرنویس':'نمایش زیرنویس',()=>setState(()=>m.spatial.enabled=!m.spatial.enabled)),
+        toolbarTool(Icons.file_upload_outlined,'خروجی',()=>unawaited(export())),
+      ])),
+    ]));
+  }
   Widget selectedToolbar(TableDraft m){
     final id=selectedTrack;
     if(id==null||!m.tracks.contains(id))return Material(color:Theme.of(context).colorScheme.surfaceContainerHighest,child:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -647,7 +725,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       SizedBox(height:52,child:ListView(scrollDirection:Axis.horizontal,key:const PageStorageKey('project-tools'),children:[
         toolbarTool(Icons.table_chart_outlined,'جدول',()=>selectTrack(const TrackId(-1,0))),
         toolbarTool(Icons.auto_awesome,'هوش مصنوعی',()=>unawaited(analyze())),
-        toolbarTool(Icons.subtitles_outlined,'زیرنویس محیطی',()=>unawaited(openSpatialEditor())),
+        toolbarTool(Icons.subtitles_outlined,'زیرنویس محیطی',openCaptionMode),
         toolbarTool(Icons.add_box_outlined,'جدول جدید',()=>unawaited(newManualTable())),
         toolbarTool(Icons.file_upload_outlined,'خروجی',()=>unawaited(export())),
       ])),
@@ -889,14 +967,14 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
-      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:'بازگشت به انتخاب فیلم',onPressed:busy?null:()=>unawaited(returnToVideoPicker()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.4',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:captionMode?'بازگشت به جدول':'بازگشت',onPressed:busy?null:()=>unawaited(editorBack()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.5',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
         if(p!=null)PopupMenuButton<String>(tooltip:'عملیات پروژه',enabled:!busy,onSelected:(v){
           if(v=='video'){unawaited(importVideo());}
           else if(v=='home'){unawaited(returnToVideoPicker());}
-          else if(v=='spatial'){unawaited(openSpatialEditor());}
+          else if(v=='spatial'){openCaptionMode();}
           else if(v=='ai'){unawaited(analyze());}
           else if(v=='new'){unawaited(newManualTable());}
           else if(v=='guide'){setState(()=>guide=!guide);}
@@ -911,7 +989,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
           const PopupMenuItem(value:'status',child:Text('وضعیت پروژه و موتور خروجی')),
         ]),
       ]),
-      bottomNavigationBar:p==null||m==null?null:SafeArea(top:false,child:KeyedSubtree(key:const ValueKey('fixed-editor-toolbar'),child:selectedToolbar(m))),
+      bottomNavigationBar:p==null||m==null?null:SafeArea(top:false,child:KeyedSubtree(key:const ValueKey('fixed-editor-toolbar'),child:captionMode?captionToolbar(m):selectedToolbar(m))),
       body:SafeArea(bottom:p==null,child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
         const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),
         FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),
@@ -927,7 +1005,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
             SizedBox(height:42,child:playControls(p)),
           ])),
           if(!largePreview)Expanded(child:Column(children:[
-            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:IndexedStack(index:editorTab==0?0:1,children:[
+            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:captionMode?SpatialTimeline(key:ObjectKey(m),track:m.spatial,duration:duration,clock:frameTime,selected:selectedRegion,disabled:busy,
+              onSelect:(i){setState(()=>selectedRegion=i);},onEdit:(i)=>unawaited(editCaptionRegion(i)),onSeek:(v)=>unawaited(timelineSeek(v))):IndexedStack(index:editorTab==0?0:1,children:[
               TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
                 selected:selectedTrack,snapEnabled:timelineSnap,initialZoom:timelineZoom,onSnapChanged:(v)=>setState(()=>timelineSnap=v),onZoomChanged:(v)=>timelineZoom=v,
                 onSelect:selectTrack,onText:openTrack,onEdge:editTrackEdge,onTrim:trimTrack,onSeek:(v)=>unawaited(timelineSeek(v)),
@@ -943,12 +1022,12 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
 
 
 class OverlayPainter extends CustomPainter {
-  final TableDraft m;final double initialTime;final bool guide;final ValueNotifier<double>? frameClock;
-  OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock}):super(repaint:frameClock);
+  final TableDraft m;final double initialTime;final bool guide,hideTable;final ValueNotifier<double>? frameClock;
+  OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock,this.hideTable=false}):super(repaint:frameClock);
   double get t=>frameClock?.value??initialTime;
   @override void paint(Canvas canvas,Size s){
-    if(m.tableVisible)paintTable(canvas,s);
-    drawSpatialCaption(canvas,s,m.spatial,m.spatial.at(t));
+    if(m.tableVisible&&!hideTable)paintTable(canvas,s);
+    drawSpatialCaption(canvas,s,m.spatial,m.spatial.at(t),time:t);
   }
   void paintTable(Canvas canvas,Size s){
     final motion=m.motionAt(t,guide:guide);

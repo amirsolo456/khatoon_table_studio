@@ -4,19 +4,22 @@ import 'package:flutter/material.dart';
 import 'spatial_caption.dart';
 import 'persian_fonts.dart';
 
-void drawSpatialCaption(Canvas canvas,Size size,SpatialTrack track,SpatialCue? cue,{bool outline=false}){
-  if(cue==null||cue.text.trim().isEmpty||track.opacity<=0||size.isEmpty)return;
-  final p=cue.placement??track.placement,q=p.quad;
+void drawSpatialCaption(Canvas canvas,Size size,SpatialTrack track,SpatialCue? cue,{bool outline=false,double? time}){
+  if(cue==null||cue.text.trim().isEmpty||size.isEmpty)return;
+  final region=time==null?null:track.regionAt(time);
+  final p=region?.placement??cue.placement??track.placement,q=p.quad;
+  final opacity=region?.opacity??track.opacity;
+  if(opacity<=0)return;
   double length(int i,int j)=>math.sqrt(math.pow((q[i]-q[j])*size.width,2)+math.pow((q[i+1]-q[j+1])*size.height,2));
   final w=math.max(1.0,(length(0,2)+length(6,4))/2),h=math.max(1.0,(length(0,6)+length(2,4))/2);
   final mat=p.transform(size.width,size.height,w,h);
   if(mat==null)return;
   canvas.save();canvas.clipRect(Offset.zero&size);canvas.transform(mat);
   final rect=Rect.fromLTWH(0,0,w,h);
-  final style=track.style,texture=style=='spray'||style=='chalk';
-  final a=(255*track.opacity*(style=='spray' ? .84 : style=='chalk' ? .88 : 1)).round().clamp(0,255).toInt();
-  final color=Color(track.color).withAlpha(a);
-  final family=persianFont(track.font);
+  final style=region?.style??track.style,texture=style=='spray'||style=='chalk';
+  final a=(255*opacity*(style=='spray' ? .84 : style=='chalk' ? .88 : 1)).round().clamp(0,255).toInt();
+  final color=Color(region?.color??track.color).withAlpha(a);
+  final family=persianFont(region?.font??track.font);
   final tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');
   var fontSize=h*.68;
   for(var i=0;i<24;i++){

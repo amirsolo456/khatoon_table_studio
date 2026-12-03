@@ -11,6 +11,11 @@ final class SpatialCaption {
   String text;double start,end;float[] quad;
   Cue(String t,double a,double b,float[] q){text=t;start=a;end=b;quad=q;}
  }
+ static final class Region{
+  double start,end;float[] quad;String style,font;Integer color;Double opacity;
+  Region(double a,double b){start=a;end=b;}
+ }
+ final ArrayList<Region> regions=new ArrayList<>();
  final ArrayList<Cue> cues=new ArrayList<>();
  float[] quad=DEFAULT.clone();String style="spray",font="vazirmatn";int color=0xfff5f5f5;double opacity=.88;boolean enabled=true;
  static float[] quad(JSONObject j,float[] fallback){
@@ -30,14 +35,30 @@ final class SpatialCaption {
    JSONObject c=list.optJSONObject(i);if(c==null)continue;String text=c.optString("text","").trim();double a=c.optDouble("start",-1),b=c.optDouble("end",-1);
    if(!text.isEmpty()&&Double.isFinite(a)&&Double.isFinite(b)&&a>=0&&b>a&&b<=duration)track.cues.add(new Cue(text,a,b,quad(c.optJSONObject("placement"),null)));
   }
-  track.cues.sort(Comparator.comparingDouble(c->c.start));return track;
+  track.cues.sort(Comparator.comparingDouble(c->c.start));
+  JSONArray zones=j.optJSONArray("regions");if(zones!=null)for(int i=0;i<Math.min(301,zones.length());i++){
+   JSONObject z=zones.optJSONObject(i);if(z==null)continue;double a=z.optDouble("start",-1),b=z.optDouble("end",-1);
+   if(!Double.isFinite(a)||!Double.isFinite(b)||a<0||b<=a||b>duration)continue;
+   Region r=new Region(a,b);r.quad=quad(z.optJSONObject("placement"),null);
+   String st=z.optString("style","");if(Arrays.asList("clean","spray","paint","chalk","shadow").contains(st))r.style=st;
+   if(!z.isNull("font"))r.font=PersianFonts.safe(z.optString("font","vazirmatn"));
+   if(!z.isNull("color"))r.color=0xff000000|((int)z.optLong("color",0xfff5f5f5L)&0xffffff);
+   if(!z.isNull("opacity"))r.opacity=TableModel.clamp(z.optDouble("opacity",.88),0,1);
+   track.regions.add(r);
+  }
+  track.regions.sort(Comparator.comparingDouble(r->r.start));return track;
  }
  Cue at(double t){if(!enabled)return null;for(Cue c:cues)if(t>=c.start&&t<c.end)return c;return null;}
- boolean changed(double a,double b){return at(a)!=at(b);}
+ Region regionAt(double t){for(Region r:regions)if(t>=r.start&&t<r.end)return r;return null;}
+ boolean changed(double a,double b){return at(a)!=at(b)||regionAt(a)!=regionAt(b);}
  static double dist(float[] q,int a,int b){return Math.hypot(q[a]-q[b],q[a+1]-q[b+1]);}
  void draw(Canvas canvas,double time,int width,int height){
-  Cue cue=at(time);if(cue==null||opacity<=0)return;
-  float[] q=(cue.quad==null?quad:cue.quad).clone();for(int i=0;i<8;i++)q[i]*=i%2==0?width:height;
+  Cue cue=at(time);if(cue==null)return;
+  Region r=regionAt(time);
+  double opacity=r!=null&&r.opacity!=null?r.opacity:this.opacity;if(opacity<=0)return;
+  String style=r!=null&&r.style!=null?r.style:this.style,font=r!=null&&r.font!=null?r.font:this.font;
+  int color=r!=null&&r.color!=null?r.color:this.color;
+  float[] q=(r!=null&&r.quad!=null?r.quad:cue.quad==null?quad:cue.quad).clone();for(int i=0;i<8;i++)q[i]*=i%2==0?width:height;
   float w=(float)Math.max(1,(dist(q,0,2)+dist(q,6,4))/2),h=(float)Math.max(1,(dist(q,0,6)+dist(q,2,4))/2);
   Matrix matrix=new Matrix();if(!matrix.setPolyToPoly(new float[]{0,0,w,0,w,h,0,h},0,q,0,4))return;
   canvas.save();canvas.clipRect(0,0,width,height);canvas.concat(matrix);canvas.clipRect(0,0,w,h);

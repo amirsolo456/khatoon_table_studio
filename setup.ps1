@@ -138,7 +138,7 @@ if (!$doc.SelectSingleNode('/manifest/uses-permission[@android:name="android.per
 $doc.Save($manifest)
 Write-Host "Launcher: $before -> $bridgeActivity"
 Write-Host 'JNI compatibility: release minification and resource shrinking disabled; keep rules installed.'
-Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.5.4)'
+Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.5.5)'
 Push-Location $root
 try {
     flutter pub get
