@@ -15,7 +15,13 @@ class TableCellData {
 }
 const revealAnimations = ['none','fade','zoom','up','right','wipe'];
 const revealSounds = ['none','pop','click','chime','whoosh'];
+const textColors = [0xffffd66a,0xffffffff,0xff000000,0xff66e6c0,0xff7dd3fc,0xffff8585,0xffffb86b];
 class TableDraft {
+  String headerAnimation = 'fade', headerSound = 'none';
+  double headerAnimationDuration = .65, headerSoundVolume = .4;
+  double headerFontSize = 48, cellFontSize = 40;
+  int headerColor = 0xffffd66a, cellColor = 0xffffffff;
+  bool headerBold = true, cellBold = true;
   String animation = 'fade', sound = 'none';
   double animationDuration = .65, cornerRadius = .035, soundVolume = .4;
   String title = '', reason = '';
@@ -65,6 +71,18 @@ class TableDraft {
       if (row[column].followsHeader) { row[column].inherit(headerTimes[column]); }
     }
   }
+  Iterable<double> get headerRevealTimes sync* {
+    for (var c=0;c<headers.length;c++) {
+      if (headers[c].trim().isNotEmpty) { yield headerTimes[c]; }
+    }
+  }
+  Iterable<double> get cellRevealTimes sync* {
+    for (final row in rows) {
+      for (final cell in row) {
+        if (cell.text.trim().isNotEmpty) { yield cell.at; }
+      }
+    }
+  }
   Iterable<double> get revealTimes sync* {
     for (var c=0;c<headers.length;c++) {
       if (headers[c].trim().isNotEmpty) { yield headerTimes[c]; }
@@ -85,6 +103,14 @@ class TableDraft {
     soundVolume = bounded(soundVolume, 0, 1);
     if (!revealAnimations.contains(animation)) { animation = 'fade'; }
     if (!revealSounds.contains(sound)) { sound = 'none'; }
+    if (!revealAnimations.contains(headerAnimation)) { headerAnimation = 'fade'; }
+    if (!revealSounds.contains(headerSound)) { headerSound = 'none'; }
+    headerAnimationDuration = bounded(headerAnimationDuration,.1,2.5);
+    headerSoundVolume = bounded(headerSoundVolume,0,1);
+    headerFontSize = bounded(headerFontSize,15,95);
+    cellFontSize = bounded(cellFontSize,15,95);
+    if (!textColors.contains(headerColor)) { headerColor = 0xffffd66a; }
+    if (!textColors.contains(cellColor)) { cellColor = 0xffffffff; }
     for (var c=0;c<headers.length;c++) {
       setHeaderTime(c, headerTimes[c]);
       for (final row in rows) { row[c].clampTime(start, end); }
@@ -111,7 +137,17 @@ class TableDraft {
     m.animationDuration = number(j['animationDuration'], .65);
     m.cornerRadius = number(j['cornerRadius'], .035);
     m.soundVolume = number(j['soundVolume'], .4);
+    m.headerAnimation = j['headerAnimation']?.toString() ?? m.animation;
+    m.headerSound = j['headerSound']?.toString() ?? m.sound;
+    m.headerAnimationDuration = number(j['headerAnimationDuration'],m.animationDuration);
+    m.headerSoundVolume = number(j['headerSoundVolume'],m.soundVolume);
+    m.headerFontSize = number(j['headerFontSize'],48);
+    m.cellFontSize = number(j['cellFontSize'],40);
+    m.headerColor = number(j['headerColor'],0xffffd66a).toInt();
+    m.cellColor = number(j['cellColor'],0xffffffff).toInt();
+    m.headerBold = j['headerBold'] != false;
+    m.cellBold = j['cellBold'] != false;
     m.normalize(duration); return m;
   }
-  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
+  Map<String,dynamic> toJson()=>{'title':title,'reason':reason,'needed':needed,'start':start,'end':end,'x':x,'y':y,'w':w,'h':h,'opacity':opacity,'animation':animation,'animationDuration':animationDuration,'cornerRadius':cornerRadius,'sound':sound,'soundVolume':soundVolume,'headerAnimation':headerAnimation,'headerAnimationDuration':headerAnimationDuration,'headerSound':headerSound,'headerSoundVolume':headerSoundVolume,'headerFontSize':headerFontSize,'cellFontSize':cellFontSize,'headerColor':headerColor,'cellColor':cellColor,'headerBold':headerBold,'cellBold':cellBold,'headers':headers,'headerTimes':headerTimes,'rows':rows.map((r)=>r.map((c)=>c.toJson()).toList()).toList()};
 }

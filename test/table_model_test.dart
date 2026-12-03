@@ -1,6 +1,25 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:khatoon_table_studio/table_model.dart';
 void main(){
+test('header and cell styles round trip independently',(){
+ final d=TableDraft(20);
+ d.headerAnimation='zoom';d.animation='up';d.headerAnimationDuration=.9;d.animationDuration=.3;
+ d.headerSound='chime';d.sound='click';d.headerSoundVolume=.8;d.soundVolume=.2;
+ d.headerFontSize=65;d.cellFontSize=30;d.headerColor=0xff7dd3fc;d.cellColor=0xffffffff;
+ d.headerBold=false;d.cellBold=true;
+ final e=TableDraft.fromJson(d.toJson(),20);
+ expect(e.headerAnimation,'zoom');expect(e.animation,'up');expect(e.headerAnimationDuration,.9);expect(e.animationDuration,.3);
+ expect(e.headerSound,'chime');expect(e.sound,'click');expect(e.headerSoundVolume,.8);expect(e.soundVolume,.2);
+ expect(e.headerFontSize,65);expect(e.cellFontSize,30);expect(e.headerColor,0xff7dd3fc);expect(e.cellColor,0xffffffff);
+ expect(e.headerBold,false);expect(e.cellBold,true);
+ e.headerFontSize=120;e.cellFontSize=0;e.normalize(20);expect(e.headerFontSize,95);expect(e.cellFontSize,15);
+});
+test('legacy shared effects migrate to both groups',(){
+ final d=TableDraft.fromJson({'animation':'right','animationDuration':.8,'sound':'pop','soundVolume':.7},20);
+ expect(d.headerAnimation,'right');expect(d.animation,'right');expect(d.headerAnimationDuration,.8);
+ expect(d.headerSound,'pop');expect(d.headerSoundVolume,.7);
+});
+
 test('column time updates inherited cells and preserves manual overrides',(){
  final d=TableDraft(30);
  d.rows[0][0].text='۱۰۰٪';

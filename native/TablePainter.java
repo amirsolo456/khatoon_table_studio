@@ -11,26 +11,40 @@ final class TablePainter {
   float radius=(float)(Math.min(w,h)*m.cornerRadius);RectF frame=new RectF(x,y,x+w,y+h);Path clip=new Path();clip.addRoundRect(frame,radius,radius,Path.Direction.CW);
   c.save();c.clipPath(clip);
   Paint p=new Paint(3);p.setColor(Color.argb((int)(255*m.opacity),14,35,41));c.drawRoundRect(frame,radius,radius,p);
-  if(titleH>0)label(c,m.title,x,y,w,titleH,GOLD,255);
+  if(titleH>0)label(c,m.title,x,y,w,titleH,m.headerColor,255,m.headerFontSize,m.headerBold);
   for(int r=0;r<=n;r++)for(int col=0;col<cols;col++){
    float l=x+w-(col+1)*cellW,t=y+titleH+r*cellH;
    p.setColor(r==0?Color.argb((int)(180*m.opacity),36,83,89):Color.TRANSPARENT);p.setStyle(Paint.Style.FILL);c.drawRect(l,t,l+cellW,t+cellH,p);
    p.setColor(GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,width*.0014f));c.drawRect(l,t,l+cellW,t+cellH,p);p.setStyle(Paint.Style.FILL);
-   if(r==0){double at=m.headerTimes.get(col);if(guide||time>=at)reveal(c,m,new TableModel.Cell(m.headers.get(col),at),time,l,t,cellW,cellH,guide,GOLD);}else{TableModel.Cell cell=m.rows.get(r-1).get(col);if(guide||time>=cell.at)reveal(c,m,cell,time,l,t,cellW,cellH,guide,Color.WHITE);}
+   if(r==0){double at=m.headerTimes.get(col);if(guide||time>=at)reveal(c,m,new TableModel.Cell(m.headers.get(col),at),time,l,t,cellW,cellH,guide,true);}else{TableModel.Cell cell=m.rows.get(r-1).get(col);if(guide||time>=cell.at)reveal(c,m,cell,time,l,t,cellW,cellH,guide,false);}
   }
   c.restore();p.setColor(guide?GOLD:GRID);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(guide?Math.max(2,width*.004f):Math.max(1,width*.0014f));c.drawRoundRect(frame,radius,radius,p);
  }
- static void reveal(Canvas c,TableModel m,TableModel.Cell cell,double time,float x,float y,float w,float h,boolean guide,int color){
-  double p=guide||m.animation.equals("none")?1:TableModel.clamp((time-cell.at)/m.animationDuration,0,1);float e=(float)(p*p*(3-2*p));
-  if(p>=1){label(c,cell.text,x,y,w,h,color,255);return;}
+ static void reveal(Canvas c,TableModel m,TableModel.Cell cell,double time,float x,float y,float w,float h,boolean guide,boolean header){
+  int color=header?m.headerColor:m.cellColor;double font=header?m.headerFontSize:m.cellFontSize;boolean bold=header?m.headerBold:m.cellBold;
+  String animation=header?m.headerAnimation:m.animation;double seconds=header?m.headerAnimationDuration:m.animationDuration;
+  double p=guide||animation.equals("none")?1:TableModel.clamp((time-cell.at)/seconds,0,1);float e=(float)(p*p*(3-2*p));
+  if(p>=1){label(c,cell.text,x,y,w,h,color,255,font,bold);return;}
   c.save();c.clipRect(x,y,x+w,y+h);
-  switch(m.animation){
+  switch(animation){
    case "zoom": c.scale(.65f+.35f*e,.65f+.35f*e,x+w/2,y+h/2);break;
    case "up": c.translate(0,h*(1-e));break;
    case "right": c.translate(w*(1-e),0);break;
    case "wipe": c.clipRect(x+w*(1-e),y,x+w,y+h);break;
   }
-  label(c,cell.text,x,y,w,h,color,(m.animation.equals("wipe")||m.animation.equals("up")||m.animation.equals("right"))?255:Math.round(255*e));c.restore();
+  label(c,cell.text,x,y,w,h,color,(animation.equals("wipe")||animation.equals("up")||animation.equals("right"))?255:Math.round(255*e),font,bold);c.restore();
  }
- static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha){if(s==null||s.isEmpty()||w<5||h<5)return;TextPaint p=new TextPaint(3);p.setColor(color);p.setAlpha(alpha);p.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));float size=Math.max(6,Math.min(h*.45f,w*.21f));int maxW=Math.max(1,(int)(w*.94f));StaticLayout layout=null;for(int i=0;i<8;i++){p.setTextSize(size);layout=StaticLayout.Builder.obtain(s,0,s.length(),p,maxW).setAlignment(Layout.Alignment.ALIGN_CENTER).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL).setIncludePad(false).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build();if(layout.getHeight()<=h*.92f)break;size*=.82f;}c.save();c.clipRect(x,y,x+w,y+h);c.translate(x+(w-maxW)/2,y+(h-layout.getHeight())/2);layout.draw(c);c.restore();}
+ static void label(Canvas c,String s,float x,float y,float w,float h,int color,int alpha,double font,boolean bold){
+  if(s==null||s.isEmpty()||w<=0||h<=0)return;
+  TextPaint p=new TextPaint(3);p.setColor(color);p.setAlpha(alpha);
+  p.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));
+  float size=(float)Math.max(1,h*font/100);int maxW=Math.max(1,(int)(w*.94f));StaticLayout layout=null;
+  for(int i=0;i<24;i++){
+   p.setTextSize(size);
+   layout=StaticLayout.Builder.obtain(s,0,s.length(),p,maxW).setAlignment(Layout.Alignment.ALIGN_CENTER).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL).setIncludePad(false).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build();
+   boolean fits=layout.getLineCount()>0&&layout.getLineEnd(layout.getLineCount()-1)>=s.length()&&layout.getEllipsisCount(layout.getLineCount()-1)==0&&layout.getHeight()<=h*.92f;
+   if(fits||i==23)break;size*=.88f;
+  }
+  c.save();c.clipRect(x,y,x+w,y+h);c.translate(x+(w-maxW)/2,y+(h-layout.getHeight())/2);layout.draw(c);c.restore();
+ }
 }

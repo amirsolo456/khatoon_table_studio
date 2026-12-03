@@ -40,7 +40,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.3.3'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.3.6'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -83,13 +83,15 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     await p.seekTo(Duration(microseconds:(seconds*1000000).round()));
     if(finish&&mounted&&p==player){seeking=false;resetClock(seconds);syncPlayback();}
   }
-  Future<void> playEffect({bool manual=false}) async {
+  Future<void> playEffect({bool manual=false,bool header=false}) async {
     final m=draft;
-    if(m==null||m.sound=='none')return;
-    if(m.soundVolume<=0){if(manual)message('بلندی افکت صدا صفر است.');return;}
+    if(m==null)return;
+    final kind=header?m.headerSound:m.sound, volume=header?m.headerSoundVolume:m.soundVolume;
+    if(kind=='none')return;
+    if(volume<=0){if(manual)message('بلندی افکت صدا صفر است.');return;}
     try{
       if(manual&&player?.value.isPlaying==true)await player!.pause();
-      await soundPreview.play(m.sound,m.soundVolume);
+      await soundPreview.play(kind,volume);
     }catch(e){debugPrint('Sound preview: '+error(e));if(manual)message('خطای پخش افکت: '+error(e));}
   }
   void soundTick(){
@@ -99,9 +101,15 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     if(!playing||busy||seeking||guide){lastSoundTime=t;return;}
     final prev=lastSoundTime<0?t-.001:lastSoundTime;
     lastSoundTime=t;
-    if(t<prev||t-prev>1||m.sound=='none')return;
-    if(m.revealTimes.any((at)=>at>=m.start&&at<=m.end&&at>prev&&at<=t)){
-      unawaited(playEffect());
+    if(t<prev||t-prev>1)return;
+    bool crossed(double at)=>at>=m.start&&at<=m.end&&at>prev&&at<=t;
+    final h=m.headerSound!='none'&&m.headerSoundVolume>0&&m.headerRevealTimes.any(crossed);
+    final c=m.sound!='none'&&m.soundVolume>0&&m.cellRevealTimes.any(crossed);
+    if(h&&c&&m.headerSound==m.sound){
+      unawaited(playEffect(header:m.headerSoundVolume>=m.soundVolume));
+    }else{
+      if(h)unawaited(playEffect(header:true));
+      if(c)unawaited(playEffect());
     }
   }
   List<Offset> get activeTouches=>previewTouches.values.take(2).toList();
@@ -155,6 +163,43 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       // Rebase implicitly on the remaining fingers; no jump on 2 -> 1.
       if(previewTouches.isEmpty){dragTable=false;editingGesture=false;}
     });
+  }
+  Widget stylePanel(TableDraft m,bool header){
+    final name=header?'سرستون‌ها':'محتوای سلول‌ها';
+    final font=header?m.headerFontSize:m.cellFontSize;
+    final color=header?m.headerColor:m.cellColor;
+    final bold=header?m.headerBold:m.cellBold;
+    final animation=header?m.headerAnimation:m.animation;
+    final seconds=header?m.headerAnimationDuration:m.animationDuration;
+    final sound=header?m.headerSound:m.sound;
+    final volume=header?m.headerSoundVolume:m.soundVolume;
+    const colorNames=['طلایی','سفید','مشکی','سبز','آبی','قرمز','نارنجی'];
+    return Card(child:ExpansionTile(
+      key:PageStorageKey('style-$header'),initiallyExpanded:header,
+      title:Text('استایل $name'),
+      subtitle:Text('فونت ${font.round()}٪ • ${bold?"ضخیم":"معمولی"}'),
+      childrenPadding:const EdgeInsets.fromLTRB(16,0,16,12),
+      children:[
+        Container(width:double.infinity,padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:const Color(0xff17363c),borderRadius:BorderRadius.circular(8)),
+          child:Text(header?'عنوان ستون':'متن نمونه سلول',textAlign:TextAlign.center,style:TextStyle(color:Color(color),fontSize:10+font*.35,fontWeight:bold?FontWeight.bold:FontWeight.normal))),
+        slider('اندازه فونت $name (٪ ارتفاع خانه)',font,15,95,(v){if(header){m.headerFontSize=v;}else{m.cellFontSize=v;}}),
+        const Text('برای متن طولانی، اندازه به‌صورت خودکار تا حد جا شدن در خانه کم می‌شود.'),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('فونت ضخیم'),value:bold,onChanged:busy?null:(v)=>setState((){if(header){m.headerBold=v;}else{m.cellBold=v;}})),
+        const Align(alignment:AlignmentDirectional.centerStart,child:Text('رنگ متن')),
+        Wrap(spacing:6,runSpacing:4,children:List.generate(textColors.length,(i){
+          final v=textColors[i];
+          return ChoiceChip(label:Text(colorNames[i]),avatar:CircleAvatar(backgroundColor:Color(v),radius:8),selected:color==v,
+            onSelected:busy?null:(_)=>setState((){if(header){m.headerColor=v;}else{m.cellColor=v;}}));
+        })),
+        choice('انیمیشن $name',animation,{'none':'بدون انیمیشن','fade':'محو به داخل','zoom':'زوم نرم','up':'حرکت از پایین','right':'حرکت از راست','wipe':'باز شدن از راست'},(v){if(header){m.headerAnimation=v;}else{m.animation=v;}}),
+        if(animation!='none')slider('مدت انیمیشن $name (ثانیه)',seconds,.1,2.5,(v){if(header){m.headerAnimationDuration=v;}else{m.animationDuration=v;}}),
+        choice('افکت صوتی $name',sound,{'none':'بدون صدا','pop':'پاپ','click':'کلیک','chime':'زنگ کوتاه','whoosh':'ووش'},(v){if(header){m.headerSound=v;}else{m.sound=v;}}),
+        if(sound!='none')...[
+          slider('بلندی افکت صدا $name',volume,0,1,(v){if(header){m.headerSoundVolume=v;}else{m.soundVolume=v;}}),
+          OutlinedButton.icon(onPressed:busy?null:()=>playEffect(manual:true,header:header),icon:const Icon(Icons.volume_up),label:const Text('شنیدن نمونه صدا')),
+        ],
+      ],
+    ));
   }
   Widget choice(String label,String current,Map<String,String> labels,ValueChanged<String> change)=>DropdownButtonFormField<String>(
     key:ValueKey('$label-$current'),initialValue:current,decoration:InputDecoration(labelText:label),
@@ -245,7 +290,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   double? parseTime(String s){const fa='۰۱۲۳۴۵۶۷۸۹',ar='٠١٢٣٤٥٦٧٨٩';for(var i=0;i<10;i++){s=s.replaceAll(fa[i],'$i').replaceAll(ar[i],'$i');}return double.tryParse(s.replaceAll('٫','.').trim());}
   Widget slider(String label,double value,double min,double max,ValueChanged<double> onChange)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text('$label: ${value.toStringAsFixed(2)}'),Slider(value:bounded(value,min,max),min:min,max:max,onChanged:busy||max<=min?null:(v)=>setState(()=>onChange(v)))]);
   Widget count(String name,int value,int max,ValueChanged<int> update)=>Expanded(child:DropdownButtonFormField<int>(key:ValueKey('$name-$value'),initialValue:value,decoration:InputDecoration(labelText:name),items:List.generate(max,(i)=>DropdownMenuItem(value:i+1,child:Text('${i+1}'))),onChanged:busy?null:(v){if(v!=null)setState(()=>update(v));}));
-  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.3.5'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
+  @override Widget build(BuildContext context){final p=player,m=draft;return Scaffold(appBar:AppBar(title:const Text('جدول‌ساز خاتون • 0.3.6'),actions:[IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:'وارد کردن فیلم')]),body:SafeArea(child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),if(busy)const CircularProgressIndicator()])):ListView(physics:previewTouches.isEmpty?const ClampingScrollPhysics():const NeverScrollableScrollPhysics(),padding:const EdgeInsets.all(14),children:[Text(status),Text(nativeStatus,style:Theme.of(context).textTheme.labelSmall),if(busy)LinearProgressIndicator(value:exporting?progress:null),if(exporting)TextButton(onPressed:()async{try{await bridge.invokeMethod('cancel');}catch(e){message(error(e));}},child:const Text('لغو خروجی')),
       Row(children:[Expanded(child:FilledButton.tonalIcon(onPressed:busy?null:analyze,icon:const Icon(Icons.auto_awesome),label:const Text('پیشنهاد هوش مصنوعی'))),const SizedBox(width:8),Expanded(child:OutlinedButton(onPressed:busy?null:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));if(yes==true&&mounted)setState((){draft=TableDraft(duration);guide=true;});},child:const Text('جدول دستی جدید')))]),
       const SizedBox(height:10),Text('پیش‌نمایش • یک انگشت: جابه‌جایی | دو انگشت: حرکت و تغییر اندازه',style:Theme.of(context).textTheme.titleSmall),
       preview(p,m),
@@ -254,14 +299,9 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       const Divider(),Text('ساختار جدول',style:Theme.of(context).textTheme.titleLarge),Row(children:[count('سطر داده',m.rows.length,10,(n)=>m.resize(n,m.headers.length)),const SizedBox(width:12),count('ستون',m.headers.length,5,(n)=>m.resize(m.rows.length,n))]),TextFormField(key:ObjectKey(m),initialValue:m.title,enabled:!busy,onChanged:(v)=>setState(()=>m.title=v),decoration:const InputDecoration(labelText:'عنوان کلی جدول (اختیاری)')),
       slider('عرض نسبی',m.w,.15,1,(v){m.w=v;m.normalize(duration);}),slider('ارتفاع نسبی',m.h,.08,1,(v){m.h=v;m.normalize(duration);}),slider('شفافیت پس‌زمینه',m.opacity,.1,1,(v)=>m.opacity=v),slider('شروع جدول (ثانیه)',m.start,0,m.end,(v){m.start=v;m.normalize(duration);}),slider('پایان جدول (ثانیه)',m.end,m.start,duration,(v){m.end=v;m.normalize(duration);}),
       const Divider(),Text('ظاهر و افکت جدول',style:Theme.of(context).textTheme.titleLarge),
-      choice('انیمیشن نمایش متن',m.animation,{'none':'بدون انیمیشن','fade':'محو به داخل','zoom':'زوم نرم','up':'حرکت از پایین','right':'حرکت از راست','wipe':'باز شدن از راست'},(v)=>m.animation=v),
-      if(m.animation!='none')slider('مدت انیمیشن (ثانیه)',m.animationDuration,.1,2.5,(v)=>m.animationDuration=v),
       slider('گردی گوشه‌ها (صفر = تیز)',m.cornerRadius,0,.45,(v)=>m.cornerRadius=v),
-      choice('افکت صوتی نمایش متن',m.sound,{'none':'بدون صدا','pop':'پاپ','click':'کلیک','chime':'زنگ کوتاه','whoosh':'ووش'},(v)=>m.sound=v),
-      if(m.sound!='none')...[
-        slider('بلندی افکت صدا',m.soundVolume,0,1,(v)=>m.soundVolume=v),
-        OutlinedButton.icon(onPressed:busy?null:()=>playEffect(manual:true),icon:const Icon(Icons.volume_up),label:const Text('شنیدن نمونه صدا')),
-      ],
+      stylePanel(m,true),
+      stylePanel(m,false),
       const Divider(),Text('خانه‌ها و زمان نمایش',style:Theme.of(context).textTheme.titleLarge),const Text('برای زمان‌بندی عنوان یا سلول، روی آن بزنید. علامت ↳ یعنی زمان سلول تابع عنوان ستون است.'),SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columnSpacing:12,columns:List.generate(m.headers.length,(c)=>DataColumn(label:InkWell(onTap:busy?null:()=>editCell(0,c),child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(m.headers[c].isEmpty?'عنوان ${c+1}':m.headers[c]),Text('${m.headerTimes[c].toStringAsFixed(2)}s',style:Theme.of(context).textTheme.labelSmall,textDirection:TextDirection.ltr)])))),rows:List.generate(m.rows.length,(r)=>DataRow(cells:List.generate(m.headers.length,(c){final cell=m.rows[r][c];return DataCell(SizedBox(width:100,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Text(cell.text.isEmpty?'—':cell.text,maxLines:1,overflow:TextOverflow.ellipsis),Text('${cell.at.toStringAsFixed(2)}s ${cell.followsHeader?"↳":""}',style:Theme.of(context).textTheme.labelSmall,textDirection:TextDirection.ltr)])),onTap:busy?null:()=>editCell(r+1,c));}))))),const SizedBox(height:20),FilledButton.icon(onPressed:busy?null:export,icon:const Icon(Icons.save_alt),label:const Text('خروجی MP4 به گالری'))] )));}
 }
 class OverlayPainter extends CustomPainter {
@@ -277,13 +317,13 @@ class OverlayPainter extends CustomPainter {
     final paint=Paint()..color=Color.fromARGB((255*m.opacity).round(),14,35,41);
     const gold=Color(0xffffd66a);
     canvas.save();canvas.clipRRect(rr);canvas.drawRRect(rr,paint);
-    if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),gold);
+    if(titleH>0)label(canvas,m.title,Rect.fromLTWH(x,y,w,titleH),Color(m.headerColor),m.headerFontSize,m.headerBold);
     for(var r=0;r<=m.rows.length;r++){
       for(var c=0;c<m.headers.length;c++){
         final rect=Rect.fromLTWH(x+w-(c+1)*cw,y+titleH+r*ch,cw,ch);
         if(r==0)canvas.drawRect(rect,Paint()..color=Color.fromARGB((180*m.opacity).round(),36,83,89));
         canvas.drawRect(rect,Paint()..color=const Color(0xff659a9e)..style=PaintingStyle.stroke..strokeWidth=(s.width*.0014).clamp(.5,100).toDouble());
-        if(r==0){if(guide||t>=m.headerTimes[c])reveal(canvas,TableCellData(m.headers[c],m.headerTimes[c]),rect,gold);}
+        if(r==0){if(guide||t>=m.headerTimes[c])reveal(canvas,TableCellData(m.headers[c],m.headerTimes[c]),rect,header:true);}
         else{final cell=m.rows[r-1][c];if(guide||t>=cell.at)reveal(canvas,cell,rect);}
       }
     }
@@ -291,20 +331,33 @@ class OverlayPainter extends CustomPainter {
     final outline=Paint()..color=(guide?gold:const Color(0xff659a9e))..strokeWidth=(guide?2.0:(s.width*.0014).clamp(.5,100).toDouble())..style=PaintingStyle.stroke;
     canvas.drawRRect(rr,outline);
   }
-  void reveal(Canvas canvas,TableCellData cell,Rect r,[Color color=Colors.white]){
-    final p=guide||m.animation=='none'?1.0:bounded((t-cell.at)/m.animationDuration,0,1);
+  void reveal(Canvas canvas,TableCellData cell,Rect r,{bool header=false}){
+    final color=Color(header?m.headerColor:m.cellColor), font=header?m.headerFontSize:m.cellFontSize, bold=header?m.headerBold:m.cellBold;
+    final animation=header?m.headerAnimation:m.animation, seconds=header?m.headerAnimationDuration:m.animationDuration;
+    final p=guide||animation=='none'?1.0:bounded((t-cell.at)/seconds,0,1);
     final ease=smoothProgress(p,1);
-    if(p>=1){label(canvas,cell.text,r,color);return;}
+    if(p>=1){label(canvas,cell.text,r,color,font,bold);return;}
     canvas.save();canvas.clipRect(r);
-    switch(m.animation){
+    switch(animation){
       case 'zoom': canvas.translate(r.center.dx,r.center.dy);canvas.scale(.65+.35*ease);canvas.translate(-r.center.dx,-r.center.dy);break;
       case 'up':canvas.translate(0,remainingPixels(r.height,p,1));break;
       case 'right':canvas.translate(remainingPixels(r.width,p,1),0);break;
       case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*ease,r.top,r.right,r.bottom));break;
     }
-    final alpha=['wipe','up','right'].contains(m.animation)?255:(255*ease).round();
-    label(canvas,cell.text,r,color.withAlpha(alpha));canvas.restore();
+    final alpha=['wipe','up','right'].contains(animation)?255:(255*ease).round();
+    label(canvas,cell.text,r,color.withAlpha(alpha),font,bold);canvas.restore();
   }
-  void label(Canvas canvas,String text,Rect r,Color color){if(text.isEmpty)return;double size=(r.height*.45).clamp(3,r.width*.21>3?r.width*.21:3).toDouble();TextPainter tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');for(var i=0;i<8;i++){tp.text=TextSpan(text:text,style:TextStyle(color:color,fontSize:size,fontWeight:FontWeight.bold));tp.layout(maxWidth:r.width*.94);if(tp.height<=r.height*.92)break;size*=.82;}canvas.save();canvas.clipRect(r);tp.paint(canvas,Offset(r.left+(r.width-tp.width)/2,r.top+(r.height-tp.height)/2));canvas.restore();tp.dispose();}
+  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold){
+    if(text.isEmpty||r.width<=0||r.height<=0)return;
+    double size=(r.height*font/100).clamp(1.0,10000.0).toDouble();
+    final tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');
+    for(var i=0;i<24;i++){
+      tp.text=TextSpan(text:text,style:TextStyle(color:color,fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal));
+      tp.layout(maxWidth:r.width*.94);
+      if((!tp.didExceedMaxLines&&tp.height<=r.height*.92)||i==23)break;
+      size*=.88;
+    }
+    canvas.save();canvas.clipRect(r);tp.paint(canvas,Offset(r.left+(r.width-tp.width)/2,r.top+(r.height-tp.height)/2));canvas.restore();tp.dispose();
+  }
   @override bool shouldRepaint(covariant OverlayPainter oldDelegate)=>true;
 }
