@@ -4,6 +4,19 @@ import 'package:khatoon_table_studio/offline_qa.dart';
 import 'package:khatoon_table_studio/table_model.dart';
 
 void main(){
+ test('pause slider regroups timed words without changing text',(){
+  const words=[SpeechSpan(0,.2,'ترکیب'),SpeechSpan(.2,.4,'همو'),SpeechSpan(.9,1.1,'با'),SpeechSpan(1.1,1.3,'هترو')];
+  final short=captionsFromSpeech(words,5,pauseSeconds:.3,maxCharacters:90,maxSeconds:7);
+  final long=captionsFromSpeech(words,5,pauseSeconds:1,maxCharacters:90,maxSeconds:7);
+  expect(short.length,2);expect(long.length,1);
+  expect(short.first.end,.4);expect(short.last.start,.9);
+  expect(short.map((c)=>c.text).join(' '),long.single.text);
+  final track=SpatialTrack(cues:short)..speechPause=.3;
+  track.speechSource.addAll(words);track.speechFingerprint=track.cueFingerprint;
+  final copy=track.copy(5);expect(copy.canRegroup,true);
+  copy.cues.first.text='ویرایش دستی';expect(copy.canRegroup,false);
+ });
+
  test('perspective transform maps all four corners',(){
   final p=SurfacePlacement('ground',[.2,.3,.8,.4,.9,.7,.1,.7]);
   expect(SurfacePlacement.validQuad(p.quad),true);

@@ -133,6 +133,13 @@ class SpatialTrack{
     a.end=time;b.start=time;return true;
   }
   final List<SpatialCue> cues;
+  final List<SpeechSpan> speechSource=[];
+  double speechPause=1.0;
+  bool speechApproximate=false;
+  String speechVocabulary='';
+  String speechFingerprint='';
+  String get cueFingerprint=>cues.map((c)=>'${c.start}|${c.end}|${c.text}|${c.placement?.toJson()}').join('\u0001');
+  bool get canRegroup=>speechSource.isNotEmpty&&speechFingerprint==cueFingerprint;
   SurfacePlacement placement;
   String style,font;
   int color;
@@ -146,6 +153,16 @@ class SpatialTrack{
     final track=SpatialTrack(cues:list,placement:value['placement'] is Map?SurfacePlacement.fromJson(value['placement'] as Map):null,
       style:spatialStyles.containsKey(value['style'])?value['style'] as String:'spray',font:value['font']?.toString()??'vazirmatn',
       color:0xff000000|(_num(value['color'],0xfff5f5f5).toInt()&0xffffff),opacity:_clamp(_num(value['opacity'],.88),0,1),enabled:value['enabled']!=false);
+    if(value['speechSource'] is List){
+      for(final item in (value['speechSource'] as List).whereType<Map>().take(10000)){
+        final a=_num(item['start'],-1),b=_num(item['end'],-1),text=item['text']?.toString()??'';
+        if(a>=0&&b>a&&b<=duration&&text.trim().isNotEmpty)track.speechSource.add(SpeechSpan(a,b,text));
+      }
+      track.speechPause=_clamp(_num(value['speechPause'],1),.2,3);
+      track.speechApproximate=value['speechApproximate']==true;
+      track.speechVocabulary=value['speechVocabulary']?.toString()??'';
+      track.speechFingerprint=value['speechFingerprint']?.toString()??'';
+    }
     if(value['regions'] is List){
       final input=(value['regions'] as List).whereType<Map>().take(300).map(SpatialRegion.fromJson).toList()..sort((a,b)=>a.start.compareTo(b.start));
       double cursor=0;
@@ -156,26 +173,32 @@ class SpatialTrack{
     }
     return track;
   }
-  Map<String,dynamic> toJson()=>{'regions':regions.map((r)=>r.toJson()).toList(),'cues':cues.map((c)=>c.toJson()).toList(),'placement':placement.toJson(),'style':style,'font':font,'color':color,'opacity':opacity,'enabled':enabled};
+  Map<String,dynamic> toJson()=>{'speechSource':speechSource.map((s)=>{'start':s.start,'end':s.end,'text':s.text}).toList(),'speechPause':speechPause,'speechApproximate':speechApproximate,'speechVocabulary':speechVocabulary,'speechFingerprint':speechFingerprint,'regions':regions.map((r)=>r.toJson()).toList(),'cues':cues.map((c)=>c.toJson()).toList(),'placement':placement.toJson(),'style':style,'font':font,'color':color,'opacity':opacity,'enabled':enabled};
   SpatialCue? at(double t){if(!enabled)return null;for(final c in cues){if(t>=c.start&&t<c.end)return c;}return null;}
   SpatialTrack copy(double duration)=>SpatialTrack.fromJson(toJson(),duration);
 }
 /// Group time-aligned speech into readable short captions, not Q&A.
 List<SpatialCue> captionsFromSpeech(List<SpeechSpan> spans,double duration,{double pauseSeconds=.32,int maxCharacters=42,double maxSeconds=3}){
   final out=<SpatialCue>[];
+  final clean=spans.where((v)=>v.start.isFinite&&v.end.isFinite&&v.end>v.start&&v.text.trim().isNotEmpty&&v.start<duration&&v.end>0).toList()..sort((a,b)=>a.start.compareTo(b.start));
+  if(clean.isEmpty)return out;
   int first=0;
-  for(var i=0;i<spans.length;i++){
-    final s=spans[i],last=i==spans.length-1;
-    final text=joinSpeech(spans,first,i);
-    final gap=last?0.0:spans[i+1].start-s.end;
-    if(last||gap>=pauseSeconds||RegExp(r'[؟?!.…]\s*$').hasMatch(s.text)||text.length>=maxCharacters||s.end-spans[first].start>=maxSeconds){
-      final start=_clamp(spans[first].start,0,duration);
-      final next=last?duration:_clamp(spans[i+1].start,start,duration);
-      final end=math.min(next,math.max(s.end,start+.7));
-      final cue=SpatialCue(text,start,end);
-      if(cue.valid(duration))out.add(cue);
-      first=i+1;
+  void emit(int last){
+    final start=_clamp(clean[first].start,0,duration);
+    final limit=last+1<clean.length?_clamp(clean[last+1].start,start,duration):duration;
+    final end=math.min(limit,_clamp(clean[last].end,start,duration));
+    final cue=SpatialCue(joinSpeech(clean,first,last),start,end);
+    if(cue.valid(duration))out.add(cue);
+  }
+  for(var i=1;i<clean.length;i++){
+    final previous=clean[i-1],next=clean[i];
+    final gap=next.start-previous.end;
+    final sentence=RegExp(r'[؟?!.…]\s*$').hasMatch(previous.text);
+    final length=joinSpeech(clean,first,i).length;
+    if(next.start>clean[first].start&&(gap+1e-6>=pauseSeconds||sentence||length>maxCharacters||next.end-clean[first].start>maxSeconds)){
+      emit(i-1);first=i;
     }
   }
+  emit(clean.length-1);
   return out.take(300).toList();
 }

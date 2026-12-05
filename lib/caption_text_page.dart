@@ -18,10 +18,10 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
  final vocabulary=TextEditingController();
  SpeechQuality quality=SpeechQuality.small;
  bool medium=false,checking=true,busy=false,approximate=false;
- double pauseSeconds=1.0;
+ late double pauseSeconds=track.speechPause;
  String status='';
  Timer? timer;int elapsed=0;AiStop? stop;
- @override void initState(){super.initState();unawaited(check());}
+ @override void initState(){super.initState();vocabulary.text=track.speechVocabulary;approximate=track.speechApproximate;unawaited(check());}
  Future<void> check()async{
   final installed=await OfflineAi.hasMedium();
   if(!mounted)return;
@@ -32,6 +32,16 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
   if(track.cues.isEmpty)return true;
   return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('جایگزینی متن زیرنویس؟'),content:const Text('فقط متن و زمان گفتار جایگزین می‌شوند؛ بازه‌های عمق و استایل حفظ خواهند شد.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('جایگزین'))]))==true;
  }
+ void changePause(double value){
+  setState((){
+   pauseSeconds=value;track.speechPause=value;
+   if(track.canRegroup){
+    final cues=captionsFromSpeech(track.speechSource,widget.duration,pauseSeconds:value,maxCharacters:90,maxSeconds:7);
+    installCaptions(track,cues,widget.duration);track.speechFingerprint=track.cueFingerprint;
+    status='تعداد زیرنویس: ${cues.length}';
+   }else if(track.cues.isNotEmpty){status='برای حفظ ویرایش‌های دستی، بازگروه‌بندی نیاز به ساخت مجدد دارد.';}
+  });
+ }
  void finish(){Navigator.pop(context,CaptionTextResult(track,approximate:approximate));}
  Future<void> generate()async{
   if(busy||checking||!await replaceConfirm()||!mounted)return;
@@ -40,12 +50,12 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
   timer=Timer.periodic(const Duration(seconds:1),(_){if(mounted)setState(()=>elapsed++);});
   bool estimated=false,success=false;
   try{
-   final speech=await OfflineAi.transcribe(widget.video,widget.duration,(s){if(mounted&&!token.stopped)setState(()=>status=s);},stop:token,quality:quality,wordTiming:false,vocabulary:vocabulary.text,onApproximate:()=>estimated=true);
+   final speech=await OfflineAi.transcribe(widget.video,widget.duration,(s){if(mounted&&!token.stopped)setState(()=>status=s);},stop:token,quality:quality,wordTiming:true,vocabulary:vocabulary.text,onApproximate:()=>estimated=true);
    token.check();
    final cues=captionsFromSpeech(speech,widget.duration,pauseSeconds:pauseSeconds,maxCharacters:90,maxSeconds:7);
    if(cues.isEmpty)throw StateError('متن معتبر برای زیرنویس پیدا نشد؛ مدل سبک یا ورود SRT را امتحان کنید.');
    if(!mounted)return;
-   setState((){installCaptions(track,cues,widget.duration);approximate=estimated;status='تعداد زیرنویس: '+cues.length.toString();});
+   setState((){installCaptions(track,cues,widget.duration);track.speechSource..clear()..addAll(speech);track.speechPause=pauseSeconds;track.speechApproximate=estimated;track.speechVocabulary=vocabulary.text;track.speechFingerprint=track.cueFingerprint;approximate=estimated;status='تعداد زیرنویس: '+cues.length.toString();});
    success=true;
   }on AiCancelled{if(mounted)setState(()=>status='متوقف شد؛ متن قبلی حفظ شد.');}
   catch(e){if(mounted)setState(()=>status='تولید زیرنویس ناموفق: $e');}
@@ -54,7 +64,7 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
    if(approximate){
     await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('زمان‌بندی تقریبی'),content:const Text('مدل متن گفتار را برگرداند اما زمان معتبر نداد. متن حفظ شده، ولی زمان‌ها بر اساس طول متن تخمین زده شده‌اند. قبل از خروجی آن‌ها را با صدای فیلم تطبیق دهید.'),actions:[FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('متوجه شدم'))]));
    }
-   if(mounted)finish();
+   if(mounted)setState(()=>status='تعداد زیرنویس: ${track.cues.length}؛ مکث را تغییر دهید یا اعمال را بزنید.');
   }
  }
  Future<void> importSrt()async{
@@ -102,11 +112,12 @@ class _CaptionTextPageState extends State<CaptionTextPage>{
     DropdownMenuItem(value:SpeechQuality.medium,enabled:medium,child:Text(medium?'Medium • دقیق‌تر':'Medium • نصب نشده')),
    ],onChanged:busy||checking?null:(v){if(v!=null)setState(()=>quality=v);}),
    if(!medium&&!checking)const Text('مدل دقیق اختیاری: install-speech-model.ps1',style:TextStyle(fontSize:11)),
-   TextField(controller:vocabulary,enabled:!busy,maxLength:250,maxLines:2,decoration:const InputDecoration(labelText:'واژه‌های کمکی اختیاری',hintText:'همو، هترو، افشاری، هنکه')),
+   TextField(controller:vocabulary,enabled:!busy,maxLength:250,maxLines:2,decoration:const InputDecoration(labelText:'واژه‌های کمکی اختیاری',hintText:'همو، هترو، افشاری؛ غلط=درست')),
+   const Text('برای اصلاح قطعی یک واژه، غلط=درست بنویسید؛ مثلاً اترو=هترو. این قاعده در سراسر متن اعمال می‌شود.',style:TextStyle(fontSize:11)),
    Align(alignment:AlignmentDirectional.centerStart,child:TextButton(onPressed:busy?null:()=>vocabulary.text=OfflineAi.livestockPrompt,child:const Text('واژه‌های آماده دامداری'))),
    Text('مکث بین سطرها: '+pauseSeconds.toStringAsFixed(1)+' ثانیه'),
-   Slider(min:.3,max:2,divisions:17,value:pauseSeconds,onChanged:busy?null:(v)=>setState(()=>pauseSeconds=v)),
-   const Text('پایان جمله و طول زیاد نیز می‌توانند سطر را جدا کنند.',style:TextStyle(fontSize:11)),
+   Slider(min:.2,max:3,divisions:28,value:pauseSeconds,onChanged:busy?null:changePause),
+   const Text('مکث کمتر = سطرهای کوتاه‌تر. پایان جمله و طول زیاد نیز سطر را جدا می‌کنند. پس از تشخیص، تغییر مکث بدون اجرای دوباره مدل اعمال می‌شود.',style:TextStyle(fontSize:11)),
    FilledButton.icon(onPressed:busy||checking?null:generate,icon:const Icon(Icons.subtitles),label:const Text('ساخت زیرنویس و نمایش روی فیلم')),
    OutlinedButton.icon(onPressed:busy?null:importSrt,icon:const Icon(Icons.file_open),label:const Text('ورود SRT بدون API Key')),
    if(busy)...[const LinearProgressIndicator(),Row(children:[Expanded(child:Text('$elapsed ثانیه')),TextButton(onPressed:stop?.stopped==true?null:(){stop?.cancel();setState(()=>status='درخواست توقف؛ تا پایان پردازش بومی ممکن است زمان ببرد.');},child:const Text('توقف'))])],
