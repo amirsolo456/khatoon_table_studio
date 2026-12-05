@@ -13,7 +13,8 @@ import java.util.*;
 final class SoundEffects {
  private static final double LENGTH=.22;
  private static final int RATE=44100;
- static boolean hasEvents(TableModel m){return !events(m).isEmpty();}
+ static boolean hasEvents(TableModel m){return hasEvents(Collections.singletonList(m));}
+ static boolean hasEvents(List<TableModel> tables){return !events(tables).isEmpty();}
  static final class Event {
   final double at;final String kind;double volume;
   Event(double at,String kind,double volume){this.at=at;this.kind=kind;this.volume=volume;}
@@ -21,11 +22,13 @@ final class SoundEffects {
  static void addEvent(List<Event> events,TableModel m,double at,String kind,double volume){
   if(at>=m.start&&at<m.end&&!kind.equals("none")&&volume>0)events.add(new Event(at,kind,volume));
  }
- static List<Event> events(TableModel m){
-  if(!m.tableVisible)return Collections.emptyList();
+ static List<Event> events(TableModel m){return events(Collections.singletonList(m));}
+ static List<Event> events(List<TableModel> tables){
   ArrayList<Event> raw=new ArrayList<>();
+  for(TableModel m:tables){if(!m.tableVisible)continue;
   for(int c=0;c<m.headers.size();c++)if(!m.headers.get(c).trim().isEmpty()&&m.window(m.headerTimes.get(c),m.headerClips.get(c),true).visible(m.headerTimes.get(c)))addEvent(raw,m,m.headerTimes.get(c),m.headerSound,m.headerSoundVolume);
   for(ArrayList<TableModel.Cell> row:m.rows)for(TableModel.Cell c:row)if(!c.text.trim().isEmpty()&&m.window(c.at,c.clip,false).visible(c.at))addEvent(raw,m,c.at,m.sound,m.soundVolume);
+  }
   raw.sort(Comparator.comparingDouble(e->e.at));
   ArrayList<Event> out=new ArrayList<>();Map<String,Event> last=new HashMap<>();
   for(Event e:raw){Event previous=last.get(e.kind);if(previous!=null&&e.at-previous.at<.025){previous.volume=Math.max(previous.volume,e.volume);}else{out.add(e);last.put(e.kind,e);}}
@@ -122,7 +125,8 @@ final class SoundEffects {
    waiting.clear();pool.release();for(File file:files)file.delete();files.clear();
   }
  }
- static File createBed(File cache,String input,TableModel m)throws IOException{
+ static File createBed(File cache,String input,TableModel m)throws IOException{return createBed(cache,input,Collections.singletonList(m));}
+ static File createBed(File cache,String input,List<TableModel> tables)throws IOException{
   int rate=RATE,channels=2;long durationMs=0;
   MediaMetadataRetriever metadata=new MediaMetadataRetriever();
   try{metadata.setDataSource(input);String value=metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);if(value!=null)durationMs=Long.parseLong(value);}
@@ -141,7 +145,7 @@ final class SoundEffects {
    // Explicitly write silence, then mix events into the short affected regions.
    byte[] zero=new byte[65536];for(long left=bytes;left>0;){int n=(int)Math.min(left,zero.length);out.write(zero,0,n);left-=n;}
    Map<String,BundledSounds.Pcm> decoded=new HashMap<>();
-   for(Event event:events(m)){
+   for(Event event:events(tables)){
     BundledSounds.Pcm pcm=null;
     if(BundledSounds.isFile(event.kind)){
      pcm=decoded.get(event.kind);

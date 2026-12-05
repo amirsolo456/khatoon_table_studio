@@ -44,7 +44,42 @@ class StudioApp extends StatelessWidget {
 }
 class Editor extends StatefulWidget { const Editor({super.key}); @override State<Editor> createState()=>_EditorState(); }
 class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
-  VideoPlayerController? player; String? path; TableDraft? draft;
+  VideoPlayerController? player; String? path;
+  final List<TableDraft> tables=[];
+  int activeTable=0;
+  TableDraft? get draft=>tables.isEmpty?null:tables[activeTable];
+  set draft(TableDraft? value){
+    if(value==null){tables.clear();activeTable=0;}
+    else if(tables.isEmpty){tables.add(value);activeTable=0;}
+    else{tables[activeTable]=value;}
+  }
+  void selectTable(int index){
+    if(busy||index==activeTable||index<0||index>=tables.length)return;
+    final spatial=draft!.spatial;
+    setState((){
+      activeTable=index;draft!.spatial=spatial;
+      selectedTrack=const TrackId(-1,0);quickTransparency=false;editorTab=0;guide=true;
+      previewTouches.clear();dragTable=false;editingGesture=false;
+    });
+    if(player?.value.isPlaying==true)unawaited(player!.pause());
+  }
+  Future<void> removeTable() async{
+    if(busy||tables.length<=1)return;
+    final current=draft!;
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('حذف جدول ${activeTable+1}؟'),content:const Text('فقط همین جدول حذف می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('حذف'))]));
+    if(yes!=true||!mounted||draft!=current)return;
+    setState((){
+      tables.removeAt(activeTable);activeTable=activeTable.clamp(0,tables.length-1).toInt();
+      draft!.spatial=current.spatial;selectedTrack=const TrackId(-1,0);editorTab=0;quickTransparency=false;guide=true;
+    });
+  }
+  Widget tableSelector()=>SizedBox(height:40,child:Row(children:[
+    IconButton(tooltip:'افزودن جدول',onPressed:busy?null:()=>unawaited(newManualTable()),icon:const Icon(Icons.add_box_outlined)),
+    Expanded(child:ListView(scrollDirection:Axis.horizontal,children:[
+      for(var i=0;i<tables.length;i++)Padding(padding:const EdgeInsets.symmetric(horizontal:3),child:ChoiceChip(label:Text('جدول ${i+1}'),selected:i==activeTable,onSelected:busy?null:(_)=>selectTable(i))),
+    ])),
+    if(tables.length>1)IconButton(tooltip:'حذف جدول انتخاب‌شده',onPressed:busy?null:()=>unawaited(removeTable()),icon:const Icon(Icons.delete_outline)),
+  ]));
   bool busy=false, guide=true, exporting=false; String status='یک فیلم انتخاب کنید'; double progress=0;
   Timer? ticker;
   int editorTab=0;
@@ -136,20 +171,24 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   void soundTick(){
     final p=player,m=draft;
     if(p==null||m==null)return;
-    if(captionMode||!m.tableVisible){lastSoundTime=frameTime.value;return;}
+    if(captionMode){lastSoundTime=frameTime.value;return;}
     final t=frameTime.value, playing=p.value.isPlaying;
     if(!playing||busy||seeking||guide){lastSoundTime=t;return;}
     final prev=lastSoundTime<0?t-.001:lastSoundTime;
     lastSoundTime=t;
     if(t<prev||t-prev>1)return;
-    bool crossed(double at)=>at>=m.start&&at<m.end&&at>prev&&at<=t;
-    final h=m.headerSound!='none'&&m.headerSoundVolume>0&&m.headerRevealTimes.any(crossed);
-    final c=m.sound!='none'&&m.soundVolume>0&&m.cellRevealTimes.any(crossed);
-    if(h&&c&&m.headerSound==m.sound){
-      unawaited(playEffect(header:m.headerSoundVolume>=m.soundVolume));
-    }else{
-      if(h)unawaited(playEffect(header:true));
-      if(c)unawaited(playEffect());
+    final effects=<String,double>{};
+    for(final table in tables){
+      if(!table.tableVisible)continue;
+      bool crossed(double at)=>at>=table.start&&at<table.end&&at>prev&&at<=t;
+      void queue(String kind,double volume,bool hit){
+        if(kind!='none'&&volume>0&&hit&&volume>(effects[kind]??0))effects[kind]=volume;
+      }
+      queue(table.headerSound,table.headerSoundVolume,table.headerRevealTimes.any(crossed));
+      queue(table.sound,table.soundVolume,table.cellRevealTimes.any(crossed));
+    }
+    for(final effect in effects.entries){
+      unawaited(soundPreview.play(effect.key,effect.value).catchError((Object e){debugPrint('Sound preview: $e');}));
     }
   }
   List<Offset> get activeTouches=>previewTouches.values.take(2).toList();
@@ -310,7 +349,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       child:RawGestureDetector(behavior:HitTestBehavior.opaque,
         gestures:busy?{}:{EagerGestureRecognizer:GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(()=>EagerGestureRecognizer(),(r){})},
         child:Stack(fit:StackFit.expand,children:[
-          VideoPlayer(p),RepaintBoundary(child:CustomPaint(painter:OverlayPainter(m,0,guide,frameClock:frameTime,hideTable:captionMode))),
+          VideoPlayer(p),RepaintBoundary(child:CustomPaint(painter:OverlayPainter(m,0,guide,frameClock:frameTime,hideTable:captionMode,tables:List.of(tables)))),
         ]),
       ),
     ))),
@@ -393,7 +432,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       old?.removeListener(syncPlayback);
       stopProjectClock();
       setState((){
-        clearProjectUi();player=candidate;path=file.path;draft=next;
+        clearProjectUi();draft=null;player=candidate;path=file.path;draft=next;
         status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';
       });
       candidate=null;
@@ -550,10 +589,10 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     }catch(e){if(mounted){setState(()=>status='تحلیل ناموفق؛ حالت دستی در دسترس است');message(error(e));}}finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> export() async {
-    if(draft!.tableVisible&&draft!.end<=draft!.start){message('بازه نمایش جدول نامعتبر است');return;}
+    if(tables.any((table)=>table.tableVisible&&table.end<=table.start)){message('بازه نمایش جدول نامعتبر است');return;}
     await player!.pause();if(!mounted)return;setState((){busy=true;exporting=true;progress=0;guide=false;status='در حال خروجی گرفتن…';});
     ticker=Timer.periodic(const Duration(milliseconds:500),(_)async{try{final p=await bridge.invokeMethod<int>('progress');if(mounted&&exporting&&p!=null&&p>=0)setState(()=>progress=p/100);}catch(_){} });
-    try{final saved=await bridge.invokeMethod<String>('export',{'path':path,'duration':duration,'table':jsonEncode(draft!.toJson())});if(mounted){setState(()=>status='فیلم در گالری ذخیره شد');message(saved??'خروجی ذخیره شد');}}catch(e){if(mounted){setState(()=>status='خروجی تکمیل نشد');message(error(e));}}finally{ticker?.cancel();if(mounted)setState((){busy=false;exporting=false;});}
+    try{final saved=await bridge.invokeMethod<String>('export',{'path':path,'duration':duration,'table':jsonEncode({...draft!.toJson(),'tables':tables.map((table)=>({...table.toJson(),'spatial':null})).toList()})});if(mounted){setState(()=>status='فیلم در گالری ذخیره شد');message(saved??'خروجی ذخیره شد');}}catch(e){if(mounted){setState(()=>status='خروجی تکمیل نشد');message(error(e));}}finally{ticker?.cancel();if(mounted)setState((){busy=false;exporting=false;});}
   }
   void selectTrack(TrackId id){
     final m=draft;if(m==null||busy||!m.tracks.contains(id))return;
@@ -777,6 +816,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
         Expanded(child:Slider(key:const ValueKey('live-transparency'),min:0,max:1,value:m.transparency,onChanged:busy?null:(v)=>setState(()=>m.transparency=v))),
       ]))else SizedBox(height:52,child:ListView(key:PageStorageKey(id.isTable?'table-tools':id.isHeader?'header-tools':'cell-tools'),scrollDirection:Axis.horizontal,children:[
         if(id.isTable)...[
+          tool(Icons.add_box_outlined,'جدول جدید',()=>unawaited(newManualTable())),
           tool(Icons.aspect_ratio,'ابعاد جدول',()=>unawaited(tableAppearance())),
           tool(Icons.grid_view,'استایل جدول',()=>unawaited(designGallery())),
           tool(Icons.palette_outlined,'رنگ خطوط',()=>unawaited(editTableColor(lines:true))),
@@ -970,8 +1010,13 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   Widget playControls(VideoPlayerController p)=>ValueListenableBuilder<VideoPlayerValue>(valueListenable:p,builder:(ctx,v,_)=>Row(children:[IconButton(onPressed:busy?null:()async{if(v.isPlaying){await p.pause();}else{setState(()=>guide=false);if(time>=duration-.03){await p.seekTo(Duration.zero);resetClock(0);}lastSoundTime=time-.001;await p.play();}},icon:Icon(v.isPlaying?Icons.pause:Icons.play_arrow)),Expanded(child:Slider(min:0,max:duration,value:bounded(v.position.inMilliseconds/1000,0,duration),onChangeStart:busy?null:(_){seeking=true;syncPlayback();},onChangeEnd:busy?null:(s)=>seekPreview(s,finish:true),onChanged:busy?null:(s)=>seekPreview(s,finish:false))),Text('${(v.position.inMilliseconds/1000).toStringAsFixed(1)} / ${duration.toStringAsFixed(1)}',textDirection:TextDirection.ltr) ]));
   Future<void> newManualTable() async{
     final m=draft;if(m==null||busy)return;
-    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('ساخت جدول خالی؟'),content:const Text('جدول فعلی پاک می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ساخت'))]));
-    if(yes==true&&mounted&&draft==m)setState((){draft=TableDraft(duration)..spatial=m.spatial;selectedTrack=const TrackId(-1,0);quickTransparency=false;largePreview=false;guide=true;editorTab=0;});
+    if(player?.value.isPlaying==true)await player!.pause();
+    if(!mounted||draft!=m)return;
+    final next=m.newStyledTable(time>=duration-.001?0:time);
+    setState((){
+      tables.add(next);activeTable=tables.length-1;
+      selectedTrack=const TrackId(-1,0);quickTransparency=false;largePreview=false;guide=true;editorTab=0;captionMode=false;
+    });
   }
   Future<void> showEditorStatus() async{
     await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('وضعیت پروژه'),content:Text('$status\n\n$nativeStatus'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('بستن'))]));
@@ -1043,6 +1088,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
             SizedBox(height:42,child:playControls(p)),
           ])),
           if(!largePreview)Expanded(child:Column(children:[
+            if(!captionMode)tableSelector(),
             Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:6),child:captionMode?(m.spatial.cues.isEmpty?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[const Text('مرحله ۱: ساخت زیرنویس فارسی'),const SizedBox(height:8),FilledButton.icon(onPressed:busy?null:openSpatialEditor,icon:const Icon(Icons.subtitles),label:const Text('ساخت زیرنویس'))])):SpatialTimeline(key:ObjectKey(m),track:m.spatial,duration:duration,clock:frameTime,selected:selectedRegion,disabled:busy,
               onSelect:(i){setState(()=>selectedRegion=i);},onEdit:(i){setState(()=>selectedRegion=i);final r=m.spatial.regions[i];unawaited(openCaptionRows(at:time>=r.start&&time<r.end?time:r.start));},onDepth:(i)=>unawaited(editCaptionRegion(i)),onText:(cue)=>unawaited(openCaptionRows(at:cue.start)),onSeek:(v)=>unawaited(timelineSeek(v)))):IndexedStack(index:editorTab==0?0:1,children:[
               TrackTimeline(key:ObjectKey(m),model:m,clock:frameTime,disabled:busy,
@@ -1060,11 +1106,17 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
 
 
 class OverlayPainter extends CustomPainter {
-  final TableDraft m;final double initialTime;final bool guide,hideTable;final ValueNotifier<double>? frameClock;
-  OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock,this.hideTable=false}):super(repaint:frameClock);
+  final TableDraft m;final List<TableDraft>? tables;final double initialTime;final bool guide,hideTable;final ValueNotifier<double>? frameClock;
+  OverlayPainter(this.m,this.initialTime,this.guide,{this.frameClock,this.hideTable=false,this.tables}):super(repaint:frameClock);
   double get t=>frameClock?.value??initialTime;
   @override void paint(Canvas canvas,Size s){
-    if(m.tableVisible&&!hideTable)paintTable(canvas,s);
+    if(!hideTable){
+      for(final table in tables??[m]){
+        if(!table.tableVisible||(guide&&identical(table,m)))continue;
+        OverlayPainter(table,t,false).paintTable(canvas,s);
+      }
+      if(guide&&m.tableVisible)paintTable(canvas,s);
+    }
     drawSpatialCaption(canvas,s,m.spatial,m.spatial.at(t),time:t);
   }
   void paintTable(Canvas canvas,Size s){

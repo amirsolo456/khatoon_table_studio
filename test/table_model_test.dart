@@ -1,6 +1,22 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:khatoon_table_studio/table_model.dart';
 void main(){
+test('new table inherits style and geometry but owns text and timing',(){
+ final first=TableDraft(30,rowCount:2,columnCount:4);
+ first.x=.12;first.y=.24;first.w=.7;first.h=.3;
+ first.headerFontSize=65;first.opacity=.55;first.headers[0]='old';
+ first.rows[0][0].text='old cell';first.rows[0][0].clip.fontSize=72;
+ first.rows[0][0].clip.end=8;
+ final second=first.newStyledTable(12);
+ expect(second.rows.length,2);expect(second.headers.length,4);
+ expect(second.x,first.x);expect(second.y,first.y);expect(second.w,first.w);expect(second.h,first.h);
+ expect(second.opacity,first.opacity);expect(second.headerFontSize,65);
+ expect(second.headers[0],'');expect(second.rows[0][0].text,'');
+ expect(second.rows[0][0].clip.fontSize,72);expect(second.rows[0][0].clip.end,isNull);
+ expect(second.start,12);expect(second.end,30);expect(second.rows[0][0].at,12);
+ second.rows[0][0].clip.fontSize=20;second.headers[0]='new';
+ expect(first.rows[0][0].clip.fontSize,72);expect(first.headers[0],'old');
+});
 test('header and cell styles round trip independently',(){
  final d=TableDraft(20);
  d.headerAnimation='zoom';d.animation='up';d.headerAnimationDuration=.9;d.animationDuration=.3;

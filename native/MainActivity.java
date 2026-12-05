@@ -21,6 +21,9 @@ import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.MethodChannel;
 import java.io.*;
 import java.util.Collections;
+import java.util.List;
+import java.util.ArrayList;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 @UnstableApi
@@ -61,7 +64,7 @@ public class MainActivity extends FlutterActivity {
      }
      case "offlineAudio": {String path=call.argument("path");new Thread(()->{try{Uri uri=Uri.fromFile(new File(path));double offset=AiEngine.audioOffset(getApplicationContext(),uri);File file=AiEngine.audio(getApplicationContext(),uri);java.util.Map<String,Object> data=new java.util.HashMap<>();data.put("path",file.getAbsolutePath());data.put("offset",offset);runOnUiThread(()->result.success(data));}catch(Exception e){runOnUiThread(()->result.error("AUDIO",message(e),null));}}).start();break;}
      case "suggest": {String path=call.argument("path"),key=call.argument("key");Number dur=call.argument("duration");new Thread(()->{try{String json=AiEngine.suggest(getApplicationContext(),Uri.fromFile(new File(path)),key,dur.doubleValue()).toString();runOnUiThread(()->result.success(json));}catch(Exception e){runOnUiThread(()->result.error("AI",message(e),null));}}).start();break;}
-     case "export": {if(pending!=null){result.error("BUSY","خروجی دیگری در حال اجرا است",null);break;}String path=call.argument("path"),json=call.argument("table");Number dur=call.argument("duration");startExport(path,TableModel.from(new JSONObject(json),dur.doubleValue()),result);break;}
+     case "export": {if(pending!=null){result.error("BUSY","خروجی دیگری در حال اجرا است",null);break;}String path=call.argument("path"),json=call.argument("table");Number dur=call.argument("duration");JSONObject project=new JSONObject(json);TableModel model=TableModel.from(project,dur.doubleValue());List<TableModel> tables=new ArrayList<>();JSONArray array=project.optJSONArray("tables");if(array!=null)for(int i=0;i<array.length();i++)tables.add(TableModel.from(array.getJSONObject(i),dur.doubleValue()));if(tables.isEmpty())tables.add(model);startExport(path,model,tables,result);break;}
      case "progress": {if(saving){result.success(100);break;}ProgressHolder holder=new ProgressHolder();result.success(transformer!=null&&transformer.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE?holder.progress:-1);break;}
      case "cancel": {if(saving){result.error("SAVING","در حال ذخیره نهایی در گالری",null);break;}if(transformer!=null){transformer.cancel();finish(null,"خروجی لغو شد");}result.success(null);break;}
      default: result.notImplemented();
@@ -70,12 +73,12 @@ public class MainActivity extends FlutterActivity {
   });
  }
  private static String message(Exception e){return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
- private void startExport(String path,TableModel model,MethodChannel.Result result)throws Exception{
-  if(model.tableVisible&&model.end<=model.start)throw new IOException("بازه زمانی نامعتبر است");
+ private void startExport(String path,TableModel model,List<TableModel> tables,MethodChannel.Result result)throws Exception{
+  for(TableModel table:tables)if(table.tableVisible&&table.end<=table.start)throw new IOException("بازه زمانی نامعتبر است");
   pending=result;temp=File.createTempFile("khatoon-", ".mp4",getCacheDir());temp.delete();getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   BitmapOverlay overlay=new BitmapOverlay(){Bitmap[] images;int index;double previous=-100;
    @Override public void configure(Size size){images=new Bitmap[]{Bitmap.createBitmap(size.getWidth(),size.getHeight(),Bitmap.Config.ARGB_8888),Bitmap.createBitmap(size.getWidth(),size.getHeight(),Bitmap.Config.ARGB_8888)};index=0;previous=-100;}
-   @Override public Bitmap getBitmap(long us){double t=us/1000000.0;if(previous<0||changed(previous,t,model)){index=1-index;Bitmap b=images[index];b.eraseColor(Color.TRANSPARENT);Canvas canvas=new Canvas(b);if(model.tableVisible)TablePainter.draw(canvas,model,t,b.getWidth(),b.getHeight(),false);model.spatial.draw(canvas,t,b.getWidth(),b.getHeight());previous=t;}return images[index];}
+   @Override public Bitmap getBitmap(long us){double t=us/1000000.0;if(previous<0||model.spatial.changed(previous,t)||tablesChanged(previous,t,tables)){index=1-index;Bitmap b=images[index];b.eraseColor(Color.TRANSPARENT);Canvas canvas=new Canvas(b);for(TableModel table:tables)if(table.tableVisible)TablePainter.draw(canvas,table,t,b.getWidth(),b.getHeight(),false);model.spatial.draw(canvas,t,b.getWidth(),b.getHeight());previous=t;}return images[index];}
   };
   Effects effects=new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(ImmutableList.of(overlay))));
   EditedMediaItem item=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(new File(path)))).setEffects(effects).build();
@@ -83,8 +86,8 @@ public class MainActivity extends FlutterActivity {
    @Override public void onCompleted(Composition c,ExportResult r){saving=true;File output=temp;new Thread(()->{try{String location=saveGallery(output);runOnUiThread(()->finish(location,null));}catch(Exception e){runOnUiThread(()->finish(null,message(e)));}}).start();}
    @Override public void onError(Composition c,ExportResult r,ExportException e){finish(null,message(e));}
   }).build();
-  if(SoundEffects.hasEvents(model)){
-   soundBed=SoundEffects.createBed(getCacheDir(),path,model);
+  if(SoundEffects.hasEvents(tables)){
+   soundBed=SoundEffects.createBed(getCacheDir(),path,tables);
    EditedMediaItem soundItem=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(soundBed))).build();
    EditedMediaItemSequence videoSequence=new EditedMediaItemSequence(ImmutableList.of(item));
    EditedMediaItemSequence soundSequence=new EditedMediaItemSequence(ImmutableList.of(soundItem));
@@ -92,6 +95,7 @@ public class MainActivity extends FlutterActivity {
    transformer.start(composition,temp.getAbsolutePath());
   }else transformer.start(item,temp.getAbsolutePath());
  }
+ static boolean tablesChanged(double a,double b,List<TableModel> tables){for(TableModel table:tables)if(changed(a,b,table))return true;return false;}
  static boolean revealChanged(double a,double b,TableModel.ClipWindow window){return window.changed(a,b);}
  static boolean changed(double a,double b,TableModel m){
   if(m.spatial.changed(a,b))return true;

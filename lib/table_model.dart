@@ -193,6 +193,20 @@ class TableDraft {
   final List<TextClip> headerClips=[];
   final List<List<TableCellData>> rows = [];
   TableDraft(double duration, {int rowCount = 3, int columnCount = 3}) : timelineDuration=duration, end = duration { resize(rowCount, columnCount); }
+  TableDraft newStyledTable(double at) {
+    final begin=bounded(at,0,math.max(0.0,timelineDuration-.001));
+    final copy=TableDraft.fromJson({...toJson(),'spatial':null},timelineDuration);
+    copy.title='';copy.reason='';copy.tableVisible=true;
+    copy.start=begin;copy.end=timelineDuration;
+    for(var c=0;c<copy.headers.length;c++){
+      copy.headers[c]='';copy.headerTimes[c]=begin;copy.headerClips[c].end=null;
+      for(final row in copy.rows){
+        row[c].text='';row[c].inherit(begin);row[c].clip.end=null;
+      }
+    }
+    copy.normalize(timelineDuration);copy.spatial=spatial;
+    return copy;
+  }
   void resize(int rowCount, int columnCount) {
     final r = rowCount.clamp(1, 10).toInt(), c = columnCount.clamp(1, 5).toInt();
     while (headers.length < c) { headers.add(''); headerTimes.add(start); headerClips.add(TextClip()); }
