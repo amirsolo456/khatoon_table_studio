@@ -813,10 +813,11 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     final ok=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,local)=>AlertDialog(
       title:Text(id.isTable?'عنوان کلی جدول':id.isHeader?'متن سرستون ${id.col+1}':'متن سطر ${id.row}، ستون ${id.col+1}'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        TextFormField(initialValue:text,maxLines:3,autofocus:true,onChanged:(v)=>text=v,decoration:const InputDecoration(labelText:'متن')),
+        TextFormField(initialValue:text,maxLines:3,autofocus:true,onChanged:(v)=>local(()=>text=v),decoration:const InputDecoration(labelText:'متن')),
         if(!id.isTable)...[
           SwitchListTile(contentPadding:EdgeInsets.zero,value:custom,onChanged:(v)=>local(()=>custom=v),title:const Text('استایل مستقل این متن')),
           if(custom)...[
+            Container(width:double.infinity,padding:const EdgeInsets.all(8),color:const Color(0xff344957),child:Text(text.isEmpty?'نمونه متن':text,textAlign:TextAlign.center,style:TextStyle(fontSize:8+font*.24,color:Color(color),fontWeight:bold?FontWeight.bold:FontWeight.normal,fontFamily:m.trackFontFamily(id)))),
             Text('اندازه فونت: ${font.round()}٪'),Slider(min:15,max:95,value:font,onChanged:(v)=>local(()=>font=v)),
             SwitchListTile(contentPadding:EdgeInsets.zero,value:bold,onChanged:(v)=>local(()=>bold=v),title:const Text('فونت ضخیم')),
             Wrap(spacing:4,children:[for(final v in textColors)ChoiceChip(label:CircleAvatar(radius:10,backgroundColor:Color(v)),selected:v==color,onSelected:(_)=>local(()=>color=v))]),
@@ -1132,7 +1133,7 @@ class OverlayPainter extends CustomPainter {
     canvas.save();canvas.clipRect(r);
     applyTextMotion(canvas,r,window.entryAnimation,motion.entry);
     applyTextMotion(canvas,r,window.exitAnimation,motion.exit);
-    label(canvas,text,r,color.withAlpha(alpha),font,bold,m.trackShadow(id),alpha:alpha,family:m.trackFontFamily(id));canvas.restore();
+    label(canvas,text,r,color.withAlpha(alpha),font,bold,m.trackShadow(id),alpha:alpha,family:m.trackFontFamily(id),independent:m.textClip(id).fontSize!=null);canvas.restore();
   }
   void applyTextMotion(Canvas canvas,Rect r,String animation,double progress){
     if(progress>=1||animation=='none')return;
@@ -1146,15 +1147,20 @@ class OverlayPainter extends CustomPainter {
       case 'wipe':canvas.clipRect(Rect.fromLTRB(r.right-r.width*progress,r.top,r.right,r.bottom));break;
     }
   }
-  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold,TextShadowStyle shadow,{int alpha=255,String family=defaultPersianFont}){
+  void label(Canvas canvas,String text,Rect r,Color color,double font,bool bold,TextShadowStyle shadow,{int alpha=255,String family=defaultPersianFont,bool independent=false}){
     if(text.isEmpty||r.width<=0||r.height<=0)return;
-    double size=(r.height*font/100).clamp(1.0,10000.0).toDouble();
+    double size=(r.height*(independent?95:font)/100).clamp(1.0,10000.0).toDouble();
     final tp=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center,maxLines:2,ellipsis:'…');
     for(var i=0;i<24;i++){
       tp.text=TextSpan(text:text,style:TextStyle(color:color,fontFamily:family,fontVariations:persianWeight(family,bold),fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,size,alpha:alpha)));
       tp.layout(maxWidth:r.width*.94);
       if((!tp.didExceedMaxLines&&tp.height<=r.height*.92)||i==23)break;
       size*=.88;
+    }
+    if(independent){
+      size=(size*font/95).clamp(1.0,10000.0).toDouble();
+      tp.text=TextSpan(text:text,style:TextStyle(color:color,fontFamily:family,fontVariations:persianWeight(family,bold),fontSize:size,fontWeight:bold?FontWeight.bold:FontWeight.normal,shadows:textShadows(shadow,size,alpha:alpha)));
+      tp.layout(maxWidth:r.width*.94);
     }
     canvas.save();canvas.clipRect(r);tp.paint(canvas,Offset(r.left+(r.width-tp.width)/2,r.top+(r.height-tp.height)/2));canvas.restore();tp.dispose();
   }
