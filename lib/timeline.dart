@@ -29,7 +29,7 @@ class _TrackTimelineState extends State<TrackTimeline>{
   List<SnapAnchor> anchors=[];
   bool trimming=false,follow=true;
   static const laneH=44.0,rulerH=34.0,videoH=32.0,pad=12.0;
-  @override void initState(){super.initState();zoom=widget.initialZoom;widget.clock.addListener(followClock);}
+  @override void initState(){super.initState();zoom=widget.initialZoom;widget.clock.addListener(followClock);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)followClock();});}
   @override void didUpdateWidget(covariant TrackTimeline old){
     super.didUpdateWidget(old);
     if(old.clock!=widget.clock){old.clock.removeListener(followClock);widget.clock.addListener(followClock);}

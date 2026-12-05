@@ -10,6 +10,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 import 'table_model.dart';
+import 'local_project_store.dart';
 import 'playback_clock.dart';
 import 'sound_preview.dart';
 import 'sound_catalog.dart';
@@ -43,7 +44,7 @@ class StudioApp extends StatelessWidget {
   @override Widget build(BuildContext context) => MaterialApp(debugShowCheckedModeBanner:false, title:'جدول‌ساز خاتون', locale:const Locale('fa'), supportedLocales:const [Locale('fa'),Locale('en')],localizationsDelegates:GlobalMaterialLocalizations.delegates,theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff087e83))),home:const Editor());
 }
 class Editor extends StatefulWidget { const Editor({super.key}); @override State<Editor> createState()=>_EditorState(); }
-class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
+class _EditorState extends State<Editor> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   VideoPlayerController? player; String? path;
   final List<TableDraft> tables=[];
   int activeTable=0;
@@ -109,7 +110,99 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   int clockEpoch=0;
   double lastPoll=-1;
   double get now=>monotonic.elapsedMicroseconds/1000000;
-  @override void initState(){super.initState();frameTicker=createTicker(onVideoFrame);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted) unawaited(checkNativeBridge());});}
+  LocalProjectStore? projectStore;
+  Timer? projectDebounce,projectHeartbeat;
+  bool restoringProject=true,hasSavedProject=false,saveErrorShown=false;
+  Future<LocalProjectStore> getProjectStore()async{
+    if(projectStore!=null)return projectStore!;
+    final dir=await bridge.invokeMethod<String>('projectDirectory');
+    if(dir==null||dir.isEmpty)throw StateError('حافظه پروژه در دسترس نیست؛ setup.ps1 را اجرا کنید.');
+    return projectStore=LocalProjectStore(Directory(dir));
+  }
+  Map<String,dynamic> initialProject(String video,TableDraft table)=>{'schema':1,'video':video,'tables':[table.toJson()],'activeTable':0,'position':0.0};
+  Map<String,dynamic>? snapshotProject(){
+    final p=player,m=draft,video=path;
+    if(p==null||m==null||video==null)return null;
+    return {'schema':1,'video':video,'tables':tables.map((t)=>({...t.toJson(),'spatial':null})).toList(),
+      'spatial':m.spatial.toJson(),'activeTable':activeTable,'position':(time*1000).round()/1000,
+      'captionMode':captionMode,'selectedRegion':selectedRegion,'guide':guide,'editorTab':editorTab,
+      'timelineSnap':timelineSnap,'timelineZoom':timelineZoom,'largePreview':largePreview,'quickTransparency':quickTransparency,
+      'selectedTrack':selectedTrack==null?null:{'row':selectedTrack!.row,'col':selectedTrack!.col}};
+  }
+  bool saveProject({bool notify=false,bool silent=false}){
+    if(restoringProject||projectStore==null||player==null)return false;
+    try{
+      final data=snapshotProject();if(data==null)return false;
+      projectStore!.save(data);hasSavedProject=true;saveErrorShown=false;
+      if(notify)message('پروژه روی گوشی ذخیره شد.');
+      return true;
+    }catch(e){
+      debugPrint('Project autosave: $e');
+      if(mounted&&!silent&&!saveErrorShown){saveErrorShown=true;message('ذخیره پروژه ناموفق بود: '+error(e));}
+      return false;
+    }
+  }
+  void scheduleProjectSave(){
+    if(restoringProject||player==null)return;
+    projectDebounce?.cancel();
+    projectDebounce=Timer(const Duration(milliseconds:250),()=>saveProject());
+  }
+  @override void setState(VoidCallback fn){
+    super.setState(fn);scheduleProjectSave();
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.inactive||state==AppLifecycleState.paused||state==AppLifecycleState.hidden||state==AppLifecycleState.detached){
+      projectDebounce?.cancel();saveProject();
+    }
+  }
+  Future<void> restoreProject()async{
+    if(!mounted||player!=null)return;
+    setState(()=>restoringProject=true);
+    VideoPlayerController? candidate;
+    try{
+      final storage=await getProjectStore();
+      hasSavedProject=storage.manifest.existsSync();
+      final data=storage.read();
+      if(!mounted)return;
+      if(data==null){hasSavedProject=false;return;}
+      hasSavedProject=true;
+      final video=data['video'];
+      if(video is! String||!storage.ownsVideo(video)||!await File(video).exists())throw StateError('فایل فیلم ذخیره‌شده پیدا نشد.');
+      final items=data['tables'];
+      if(items is! List||items.isEmpty)throw const FormatException('جدول‌های پروژه نامعتبرند.');
+      candidate=VideoPlayerController.file(File(video),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true));
+      await candidate.initialize();
+      final d=candidate.value.duration.inMicroseconds/1000000;
+      if(d<=0)throw StateError('مدت فیلم ذخیره‌شده نامعتبر است.');
+      final restored=items.map((item)=>TableDraft.fromJson(Map<String,dynamic>.from(item as Map),d)).toList();
+      final index=number(data['activeTable'],0).toInt().clamp(0,restored.length-1).toInt();
+      if(data['spatial']!=null)restored[index].spatial=SpatialTrack.fromJson(data['spatial'],d);
+      final shared=restored[index].spatial;for(final table in restored)table.spatial=shared;
+      final position=bounded(number(data['position'],0),0,d);
+      await candidate.seekTo(Duration(microseconds:(position*1000000).round()));
+      if(!mounted)return;
+      final rawTrack=data['selectedTrack'];
+      final track=rawTrack is Map?TrackId(number(rawTrack['row'],-1).toInt(),number(rawTrack['col'],0).toInt()):null;
+      stopProjectClock();
+      setState((){
+        clearProjectUi();tables..clear()..addAll(restored);activeTable=index;player=candidate;path=video;
+        captionMode=data['captionMode']==true;guide=data['guide']!=false;
+        editorTab=number(data['editorTab'],0).toInt().clamp(0,4).toInt();
+        selectedRegion=number(data['selectedRegion'],0).toInt().clamp(0,shared.regions.isEmpty?0:shared.regions.length-1).toInt();
+        timelineZoom=bounded(number(data['timelineZoom'],52),1,100000);
+        timelineSnap=data['timelineSnap']!=false;largePreview=data['largePreview']==true;quickTransparency=data['quickTransparency']==true;
+        selectedTrack=restored[index].tracks.contains(track)?track:null;
+        status='پروژه قبلی بازیابی شد';
+      });
+      candidate=null;player!.addListener(syncPlayback);syncPlayback();resetClock(position);
+    }catch(e){if(mounted){status='بازیابی پروژه ناموفق: '+error(e);message(status);}}
+    finally{await candidate?.dispose();if(mounted)setState(()=>restoringProject=false);}
+  }
+  @override void initState(){
+    super.initState();frameTicker=createTicker(onVideoFrame);WidgetsBinding.instance.addObserver(this);
+    projectHeartbeat=Timer.periodic(const Duration(seconds:1),(_)=>saveProject());
+    WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted){unawaited(checkNativeBridge());unawaited(restoreProject());}});
+  }
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
@@ -356,14 +449,14 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   ));
   double get duration => (player?.value.duration.inMilliseconds??0)/1000;
   double get time => frameTime.value;
-  @override void dispose(){aiElapsedTimer?.cancel();aiStop?.cancel();clockEpoch++;clockRunning=false;frameTicker.dispose();unawaited(soundPreview.dispose());ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
+  @override void dispose(){projectDebounce?.cancel();projectHeartbeat?.cancel();saveProject(silent:true);WidgetsBinding.instance.removeObserver(this);aiElapsedTimer?.cancel();aiStop?.cancel();clockEpoch++;clockRunning=false;frameTicker.dispose();unawaited(soundPreview.dispose());ticker?.cancel();player?.removeListener(syncPlayback);player?.dispose();frameTime.dispose();monotonic.stop();super.dispose();}
   void message(String s){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
   String error(Object e)=>e is PlatformException ? (e.message??e.code):e.toString();
   Future<bool> confirmLeave({required bool replacing}) async {
     if(player==null)return true;
     final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(replacing?'شروع تدوین فیلم جدید؟':'بازگشت به انتخاب فیلم؟'),
-      content:const Text('جدول و تغییرات فعلی در برنامه ذخیره نمی‌شوند. اگر به آن‌ها نیاز دارید ابتدا خروجی MP4 بگیرید. فیلم اصلی، خروجی‌های ذخیره‌شده و مدل‌های هوش مصنوعی حذف نمی‌شوند.'),
+      content:Text(replacing?'پروژه فعلی پس از وارد کردن موفق فیلم جدید جایگزین می‌شود. فیلم اصلی و خروجی‌های قبلی حذف نمی‌شوند.':'پروژه فعلی روی گوشی ذخیره می‌شود و بعداً می‌توانید ادامه دهید.'),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('ادامه تدوین')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(replacing?'انتخاب فیلم جدید':'بازگشت')),
@@ -390,9 +483,11 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       if(!await confirmLeave(replacing:false)||!mounted)return;
       setState(()=>busy=true);
       final old=player;
-      if(old!=null){await old.pause();old.removeListener(syncPlayback);}
+      if(old!=null){await old.pause();}
       await soundPreview.stopAll();
       if(!mounted)return;
+      if(!saveProject())throw StateError('پروژه ذخیره نشد؛ تدوین فعلی حفظ شد.');
+      old?.removeListener(syncPlayback);
       stopProjectClock();
       setState((){
         player=null;path=null;draft=null;clearProjectUi();
@@ -411,36 +506,46 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     await returnToVideoPicker();
   }
   Future<void> importVideo() async {
-    if(busy||leavingProject)return;
+    if(busy||leavingProject||restoringProject)return;
     leavingProject=true;
     VideoPlayerController? candidate;
+    File? localVideo;bool committed=false;
     final old=player;
     try {
       if(!await confirmLeave(replacing:true)||!mounted)return;
+      if(old==null&&hasSavedProject){
+        final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('جایگزینی پروژه ذخیره‌شده؟'),content:const Text('بعد از وارد شدن موفق فیلم جدید، آخرین پروژه جایگزین می‌شود.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('فیلم جدید'))]));
+        if(yes!=true||!mounted)return;
+      }
       setState(()=>busy=true);
       await old?.pause();
       await soundPreview.stopAll();
       if(!mounted)return;
       final file=await ImagePicker().pickVideo(source:ImageSource.gallery);
       if(file==null||!mounted)return;
-      candidate=VideoPlayerController.file(File(file.path),videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true));
+      final storage=await getProjectStore();
+      localVideo=await storage.copyVideo(file.path);
+      if(!mounted)return;
+      candidate=VideoPlayerController.file(localVideo,videoPlayerOptions:VideoPlayerOptions(mixWithOthers:true));
       await candidate.initialize();
       if(candidate.value.duration.inMilliseconds<=0)throw StateError('مدت فیلم نامعتبر است');
       if(!mounted)return;
       final next=TableDraft(candidate.value.duration.inMilliseconds/1000);
+      storage.save(initialProject(localVideo.path,next));committed=true;hasSavedProject=true;
       // Do not discard the current project until the new video is ready.
       old?.removeListener(syncPlayback);
       stopProjectClock();
       setState((){
-        clearProjectUi();draft=null;player=candidate;path=file.path;draft=next;
+        clearProjectUi();draft=null;player=candidate;path=localVideo!.path;draft=next;
         status='جدول را تنظیم کنید یا تحلیل هوشمند را بزنید';
       });
       candidate=null;
       player!.addListener(syncPlayback);syncPlayback();
       await old?.dispose();
+      saveProject();try{await storage.pruneVideos(localVideo.path);}catch(e){debugPrint('Project cleanup: $e');}
     }catch(e){if(mounted)message(error(e));}
     finally{
-      try{await candidate?.dispose();}
+      try{await candidate?.dispose();if(!committed&&localVideo!=null&&await localVideo.exists())await localVideo.delete();}
       finally{leavingProject=false;if(mounted)setState(()=>busy=false);}
     }
   }
@@ -1049,11 +1154,11 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   ]);
   @override Widget build(BuildContext context){
     final p=player,m=draft;
-    return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
+    return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject&&!restoringProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
       appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:captionMode?'بازگشت به جدول':'بازگشت',onPressed:busy?null:()=>unawaited(editorBack()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.8',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
-        IconButton(onPressed:busy?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
+        IconButton(onPressed:busy||restoringProject?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
         if(p!=null)PopupMenuButton<String>(tooltip:'عملیات پروژه',enabled:!busy,onSelected:(v){
           if(v=='video'){unawaited(importVideo());}
           else if(v=='home'){unawaited(returnToVideoPicker());}
@@ -1062,7 +1167,9 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
           else if(v=='new'){unawaited(newManualTable());}
           else if(v=='guide'){setState(()=>guide=!guide);}
           else if(v=='status'){unawaited(showEditorStatus());}
+          else if(v=='save'){saveProject(notify:true);}
         },itemBuilder:(_)=>[
+          const PopupMenuItem(value:'save',child:Text('ذخیره پروژه اکنون')),
           const PopupMenuItem(value:'video',child:Text('وارد کردن فیلم جدید')),
           const PopupMenuItem(value:'home',child:Text('بازگشت به انتخاب فیلم')),
           const PopupMenuItem(value:'spatial',child:Text('زیرنویس هوشمند محیطی')),
@@ -1075,8 +1182,10 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       bottomNavigationBar:p==null||m==null?null:SafeArea(top:false,child:KeyedSubtree(key:const ValueKey('fixed-editor-toolbar'),child:captionMode?captionToolbar(m):selectedToolbar(m))),
       body:SafeArea(bottom:p==null,child:p==null||m==null?Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
         const Icon(Icons.video_library_outlined,size:72),const SizedBox(height:16),
-        FilledButton.icon(onPressed:busy?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),
-        if(busy)const CircularProgressIndicator(),
+        if(hasSavedProject&&!restoringProject)FilledButton.icon(onPressed:busy?null:restoreProject,icon:const Icon(Icons.restore),label:const Text('ادامه پروژه قبلی')),
+        FilledButton.icon(onPressed:busy||restoringProject?null:importVideo,icon:const Icon(Icons.add),label:const Text('انتخاب فیلم از گالری')),
+        if(busy||restoringProject)const CircularProgressIndicator(),
+        if(restoringProject)const Text('در حال بازیابی پروژه…'),
       ])):Column(children:[
         if(busy)LinearProgressIndicator(value:exporting?progress:null),
         if(busy&&!exporting)Text(status,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),

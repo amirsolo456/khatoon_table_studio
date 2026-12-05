@@ -44,6 +44,7 @@ public class MainActivity extends FlutterActivity {
     switch(call.method){
      case "bridgeInfo": result.success("0.5.8");break;
      case "previewSound": {String sound=call.argument("sound");Number volume=call.argument("volume");previewPlayer.request(sound,volume.doubleValue(),result);break;}
+     case "projectDirectory": {File dir=new File(getFilesDir(),"editing-project");if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cannot create project directory");result.success(dir.getAbsolutePath());break;}
      case "offlineModelDir": {File storage=getExternalFilesDir(null);if(storage==null)throw new IOException("Model storage unavailable");File dir=new File(storage,"models");if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cannot create model directory");result.success(dir.getAbsolutePath());break;}
      case "sceneStatus": result.success(visionRunning?SceneVision.stage:"idle");break;
      case "sceneCancel": SceneVision.cancel();result.success(null);break;

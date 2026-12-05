@@ -22,7 +22,7 @@ class _SpatialTimelineState extends State<SpatialTimeline>{
  final scroll=ScrollController();
  double zoom=1,viewport=200,scale=50;
  bool follow=true;
- @override void initState(){super.initState();widget.clock.addListener(followClock);}
+ @override void initState(){super.initState();widget.clock.addListener(followClock);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)followClock();});}
  @override void didUpdateWidget(covariant SpatialTimeline old){super.didUpdateWidget(old);if(old.clock!=widget.clock){old.clock.removeListener(followClock);widget.clock.addListener(followClock);}}
  @override void dispose(){widget.clock.removeListener(followClock);scroll.dispose();super.dispose();}
  void followClock(){
