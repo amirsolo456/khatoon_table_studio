@@ -30,7 +30,7 @@ foreach ($source in (Get-ChildItem (Join-Path $root 'native') -Filter '*.java' -
 }
 $activityFile = Join-Path $native 'MainActivity.java'
 $activitySource = [IO.File]::ReadAllText($activityFile)
-if ($activitySource -notmatch 'case "bridgeInfo"' -or $activitySource -notmatch 'case "previewSound"') {
+if ($activitySource -notmatch 'case "bridgeInfo"' -or $activitySource -notmatch 'case "previewSound"' -or $activitySource -notmatch 'case "projectDirectory"') {
     throw 'Native bridge source is outdated.'
 }
 
@@ -138,7 +138,7 @@ if (!$doc.SelectSingleNode('/manifest/uses-permission[@android:name="android.per
 $doc.Save($manifest)
 Write-Host "Launcher: $before -> $bridgeActivity"
 Write-Host 'JNI compatibility: release minification and resource shrinking disabled; keep rules installed.'
-Write-Host 'Native bridge verified: previewSound, bridgeInfo (v0.5.8)'
+Write-Host 'Native bridge verified: previewSound, bridgeInfo, projectDirectory (v0.5.9)'
 Push-Location $root
 try {
     flutter pub get

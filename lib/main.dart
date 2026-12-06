@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'table_model.dart';
 import 'local_project_store.dart';
@@ -115,9 +116,24 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin, Wi
   bool restoringProject=true,hasSavedProject=false,saveErrorShown=false;
   Future<LocalProjectStore> getProjectStore()async{
     if(projectStore!=null)return projectStore!;
-    final dir=await bridge.invokeMethod<String>('projectDirectory');
-    if(dir==null||dir.isEmpty)throw StateError('حافظه پروژه در دسترس نیست؛ setup.ps1 را اجرا کنید.');
-    return projectStore=LocalProjectStore(Directory(dir));
+    // Android path_provider uses the same private files directory as
+    // getFilesDir(), so previously saved projects remain accessible.
+    Directory directory;
+    try{
+      final support=await getApplicationSupportDirectory();
+      directory=Directory('${support.path}/editing-project');
+    }catch(e){
+      // Compatibility with builds where the standard plugin is unavailable.
+      try{
+        final dir=await bridge.invokeMethod<String>('projectDirectory');
+        if(dir==null||dir.isEmpty)throw StateError('مسیر پروژه خالی است.');
+        directory=Directory(dir);
+      }on MissingPluginException{
+        throw StateError('نسخه اندروید قدیمی است؛ برنامه را کامل ببندید و setup.ps1، flutter clean و flutter run را اجرا کنید.');
+      }
+    }
+    await directory.create(recursive:true);
+    return projectStore=LocalProjectStore(directory);
   }
   Map<String,dynamic> initialProject(String video,TableDraft table)=>{'schema':1,'video':video,'tables':[table.toJson()],'activeTable':0,'position':0.0};
   Map<String,dynamic>? snapshotProject(){
@@ -206,7 +222,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin, Wi
   Future<void> checkNativeBridge() async {
     try {
       final version=await bridge.invokeMethod<String>('bridgeInfo').timeout(const Duration(seconds:5));
-      if(mounted)setState(()=>nativeStatus=version=='0.5.8'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
+      if(mounted)setState(()=>nativeStatus=version=='0.5.9'?'اتصال موتور خروجی برقرار است ($version)':'نسخه موتور خروجی قدیمی است ($version)');
     } catch(e) {if(mounted)setState(()=>nativeStatus='موتور خروجی اندروید متصل نیست؛ setup.ps1 و Build مجدد لازم است.');}
   }
   void resetClock(double position){
@@ -1155,7 +1171,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin, Wi
   @override Widget build(BuildContext context){
     final p=player,m=draft;
     return PopScope<Object?>(canPop:p==null&&!busy&&!leavingProject&&!restoringProject,onPopInvokedWithResult:(didPop,_) {if(!didPop)unawaited(editorBack());},child:Scaffold(
-      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:captionMode?'بازگشت به جدول':'بازگشت',onPressed:busy?null:()=>unawaited(editorBack()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.8',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
+      appBar:AppBar(toolbarHeight:44,leading:p==null?null:IconButton(tooltip:captionMode?'بازگشت به جدول':'بازگشت',onPressed:busy?null:()=>unawaited(editorBack()),icon:const Icon(Icons.arrow_back)),title:const Text('جدول‌ساز خاتون • 0.5.9',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:17)),actions:[
         if(p!=null)IconButton(tooltip:largePreview?'بازگشت به تایم‌لاین':'بزرگ کردن پیش‌نمایش',onPressed:busy?null:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),
         if(p!=null)IconButton(onPressed:busy?null:export,tooltip:'خروجی MP4 به گالری',icon:const Icon(Icons.file_upload_outlined)),
         IconButton(onPressed:busy||restoringProject?null:importVideo,icon:const Icon(Icons.video_library),tooltip:p==null?'وارد کردن فیلم':'وارد کردن فیلم جدید'),
